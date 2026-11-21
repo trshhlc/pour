@@ -1,0 +1,14 @@
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+.build/
+*.app/
+*.xcarchive/
+*.dSYM/
+*.dmg
+
+.env
+.env.*
+!.env.example
