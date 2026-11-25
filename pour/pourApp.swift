@@ -29,7 +29,7 @@ private final class PourAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        workspace.refreshLocationIfMoved()
+        workspace.refreshOnActivation()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -54,6 +54,7 @@ private final class PourAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showPanel() { controller?.show() }
     @objc private func chooseRoot() { controller?.show(); workspace.chooseRoot() }
     @objc private func refresh() { workspace.refresh() }
+    @objc private func showSettings() { workspace.showSettings() }
 
     private func installMenu() {
         let menu = NSMenu()
@@ -66,6 +67,8 @@ private final class PourAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let app = submenu("Pour")
+        app.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(.separator())
         app.addItem(withTitle: "Скрыть Pour", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "Завершить Pour", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -82,6 +85,8 @@ private final class PourAppDelegate: NSObject, NSApplicationDelegate {
             edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
         let window = submenu("Окно")
+        window.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(.separator())
         window.addItem(withTitle: "Показать панель", action: #selector(showPanel), keyEquivalent: "1").target = self
         NSApp.mainMenu = menu
     }

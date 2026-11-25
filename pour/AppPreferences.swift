@@ -1,0 +1,92 @@
+import AppKit
+import Observation
+
+nonisolated enum TerminalApplication: String, CaseIterable, Identifiable, Sendable {
+    case automatic
+    case ghostty
+    case terminal
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .automatic: "Автоматически"
+        case .ghostty: "Ghostty"
+        case .terminal: "Terminal"
+        }
+    }
+
+    @MainActor var isAvailable: Bool { self == .automatic || applicationURL != nil }
+
+    @MainActor var applicationURL: URL? {
+        switch self {
+        case .automatic: nil
+        case .ghostty: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty")
+        case .terminal: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+        }
+    }
+}
+
+nonisolated enum FileManagerApplication: String, CaseIterable, Identifiable, Sendable {
+    case automatic
+    case forkLift
+    case finder
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .automatic: "Автоматически"
+        case .forkLift: "ForkLift"
+        case .finder: "Finder"
+        }
+    }
+
+    @MainActor var isAvailable: Bool { self == .automatic || applicationURL != nil }
+
+    @MainActor var applicationURL: URL? {
+        switch self {
+        case .automatic: return nil
+        case .finder: return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        case .forkLift:
+            for identifier in ["com.binarynights.ForkLift", "com.binarynights.forklift-setapp"] {
+                if let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
+                    return application
+                }
+            }
+            return nil
+        }
+    }
+}
+
+@MainActor @Observable
+final class AppPreferences {
+    static let shared = AppPreferences()
+    private static let terminalKey = "Pour.Preferences.Terminal"
+    private static let fileManagerKey = "Pour.Preferences.FileManager"
+    @ObservationIgnored private let defaults: UserDefaults
+
+    var terminal: TerminalApplication {
+        didSet { defaults.set(terminal.rawValue, forKey: Self.terminalKey) }
+    }
+    var fileManager: FileManagerApplication {
+        didSet { defaults.set(fileManager.rawValue, forKey: Self.fileManagerKey) }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        terminal = TerminalApplication(rawValue: defaults.string(forKey: Self.terminalKey) ?? "") ?? .automatic
+        fileManager = FileManagerApplication(rawValue: defaults.string(forKey: Self.fileManagerKey) ?? "") ?? .automatic
+    }
+
+    var effectiveTerminal: TerminalApplication {
+        if terminal == .terminal { return .terminal }
+        return TerminalApplication.ghostty.isAvailable ? .ghostty : .terminal
+    }
+
+    var effectiveFileManager: FileManagerApplication {
+        if fileManager == .finder { return .finder }
+        return FileManagerApplication.forkLift.isAvailable ? .forkLift : .finder
+    }
+
+    var terminalName: String { effectiveTerminal.title }
+    var fileManagerName: String { effectiveFileManager.title }
+}

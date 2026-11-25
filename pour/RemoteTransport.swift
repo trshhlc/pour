@@ -5,7 +5,7 @@ nonisolated struct TransportError: LocalizedError, Sendable {
     init(_ message: String) { errorDescription = message }
 }
 
-nonisolated struct SSHConnection: Sendable {
+nonisolated struct SSHConnection: Sendable, Equatable {
     let host: String
     let user: String
     let port: Int

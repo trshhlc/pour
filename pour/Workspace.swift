@@ -13,6 +13,13 @@ final class Workspace {
     private(set) var isOpeningTerminal = false
     private(set) var operationTitle = ""
     private(set) var operationLog = ""
+    private(set) var operationState: OperationState = .idle
+    private(set) var operationMessage = ""
+    private(set) var deploymentHistory: DeploymentHistory?
+    private(set) var taskStatus: TaskDeploymentStatus?
+    private(set) var historyError: String?
+    private(set) var isLoadingHistory = false
+    let preferences = AppPreferences.shared
     var editingProject: URL?
     @ObservationIgnored private var operationTask: Task<Void, Never>?
 
@@ -23,6 +30,26 @@ final class Workspace {
     @ObservationIgnored private var loadID = UUID()
     @ObservationIgnored private var chooser: NSOpenPanel?
     @ObservationIgnored private lazy var review = ReviewWindow()
+    @ObservationIgnored private lazy var logReview = ReviewWindow()
+    @ObservationIgnored private lazy var settingsWindow = AppSettingsWindow(preferences: preferences)
+    @ObservationIgnored private lazy var historyWindow = DeploymentHistoryWindow(workspace: self)
+    @ObservationIgnored private let taskChanges = TaskChangeObserver()
+
+    func showSettings() { settingsWindow.show() }
+
+    func showHistory() {
+        guard page?.task != nil else { return }
+        historyWindow.show()
+    }
+
+    func linkLegacyHistory() {
+        guard !isBusy, let directory, let project = page?.project else { return }
+        do {
+            let connection = try ProjectConfiguration.read(in: project.url).connection()
+            try prepareHistory(taskURL: directory, projectURL: project.url, connection: connection, forRestore: true)
+            refresh()
+        } catch { self.error = error.localizedDescription }
+    }
 
     func chooseRoot() {
         guard !isBusy else { return }
@@ -82,6 +109,7 @@ final class Workspace {
         directoryBookmark = try? folder.bookmarkData(options: .minimalBookmark)
         projectBookmark = nil
         page = nil
+        taskChanges.stop()
         load(root, folder)
     }
 
@@ -100,10 +128,13 @@ final class Workspace {
         load(root, current)
     }
 
-    func refreshLocationIfMoved() {
-        guard let current = directory, let relocated = relocatedDirectory(),
-              current.path != relocated.path else { return }
-        refresh()
+    func refreshOnActivation() {
+        guard !isBusy, let current = directory else { return }
+        if let relocated = relocatedDirectory(), current.path != relocated.path {
+            refresh()
+        } else if page?.task != nil {
+            refresh()
+        }
     }
 
     private func relocatedDirectory() -> URL? {
@@ -122,7 +153,11 @@ final class Workspace {
         let id = UUID()
         loadID = id
         isLoading = true
-        Task {
+        deploymentHistory = nil
+        taskStatus = nil
+        historyError = nil
+        isLoadingHistory = false
+        Task { [self] in
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try ProjectBrowser.load(root: root, directory: folder) }
             }.value
@@ -132,7 +167,37 @@ final class Workspace {
             case .success(let fresh):
                 page = fresh
                 projectBookmark = try? fresh.project?.url.bookmarkData(options: .minimalBookmark)
+                loadHistory(page: fresh, directory: folder, id: id)
+                if fresh.task != nil {
+                    taskChanges.watch(folder) { [weak self] in
+                        guard let self, !self.isBusy, self.page?.task != nil else { return }
+                        self.refresh()
+                    }
+                } else { taskChanges.stop() }
             case .failure(let failure): page = nil; error = failure.localizedDescription
+            }
+        }
+    }
+
+    private func loadHistory(page: BrowserPage, directory: URL, id: UUID) {
+        guard page.task != nil, let project = page.project else { return }
+        isLoadingHistory = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let connection = try ProjectConfiguration.read(in: project.url).connection()
+                    let history = try DeploymentService.history(taskURL: directory, projectURL: project.url, connection: connection)
+                    let status = try DeploymentService.taskStatus(taskURL: directory, projectURL: project.url, connection: connection)
+                    return (history, status)
+                }
+            }.value
+            guard id == loadID else { return }
+            isLoadingHistory = false
+            switch result {
+            case .success(let details):
+                deploymentHistory = details.0
+                taskStatus = details.1
+            case .failure(let failure): historyError = failure.localizedDescription
             }
         }
     }
@@ -218,6 +283,8 @@ final class Workspace {
 
     var canDeploy: Bool {
         guard !isBusy, let task = page?.task, page?.project != nil else { return false }
+        guard !isLoadingHistory, let taskStatus, taskStatus.issues.isEmpty,
+              taskStatus.state != .recoveryRequired else { return false }
         return task.issues.isEmpty && !task.files.isEmpty && (task.legacy || task.status == "ready")
     }
 
@@ -243,15 +310,33 @@ final class Workspace {
 
     func restore() {
         guard canRestore, let project = page?.project, let directory else { return }
-        guard confirm("Восстановить предыдущую версию?",
-            detail: "Будет отменён последний незавершённый или установленный деплой этой задачи. Добавленные им файлы будут удалены. Восстановление затрагивает файлы сайта.",
+        let connection: SSHConnection
+        let target: DeploymentRestoreTarget
+        do {
+            connection = try ProjectConfiguration.read(in: project.url).connection()
+            try prepareHistory(taskURL: directory, projectURL: project.url, connection: connection, forRestore: true)
+            guard let next = try DeploymentService.history(taskURL: directory, projectURL: project.url, connection: connection).nextRestore else {
+                throw FormError("Для этой задачи нет доступного шага восстановления.")
+            }
+            target = next
+        } catch { self.error = error.localizedDescription; return }
+        let date = PourDate.full(target.createdAt)
+        guard confirm("Отменить один деплой?",
+            detail: "Проект «\(project.name)».\nСервер: \(connection.user)@\(connection.host):\(connection.port)\nКорень: \(connection.remoteRoot)\nДеплой от \(date)\n\(target.summary)\n\n\(target.beforeDescription)\nФайлов: \(target.fileCount). Добавленные этим деплоем файлы будут удалены. Другие шаги автоматически не отменяются.",
             button: "Восстановить") else { return }
         perform("Восстановление") { log in
-            let connection = try ProjectConfiguration.read(in: project.url).connection()
-            try self.prepareHistory(taskURL: directory, projectURL: project.url, connection: connection, forRestore: true)
+            try self.checkConfirmedConnection(connection, project: project.url)
             try await self.verifyHost(connection)
-            _ = try await DeploymentService.restore(taskURL: directory, projectURL: project.url, connection: connection, log: log)
+            try self.checkConfirmedConnection(connection, project: project.url)
+            _ = try await DeploymentService.restore(taskURL: directory, projectURL: project.url, connection: connection,
+                                                    expectedRecordID: target.deploymentID, log: log)
             log("Предыдущие версии файлов восстановлены.")
+        }
+    }
+
+    private func checkConfirmedConnection(_ confirmed: SSHConnection, project: URL) throws {
+        guard try ProjectConfiguration.read(in: project).connection() == confirmed else {
+            throw FormError("Данные подключения изменились. Открой историю и подтверди восстановление ещё раз.")
         }
     }
 
@@ -278,23 +363,51 @@ final class Workspace {
 
     func cancelOperation() { operationTask?.cancel() }
 
-    func showOperationLog() { review.show(operationLog, title: operationTitle, isDiff: false) }
+    func showOperationLog() { logReview.showLog(operationLog, title: operationTitle) }
+
+    func dismissOperation() {
+        guard !isBusy else { return }
+        operationLog = ""
+        operationTitle = ""
+        operationMessage = ""
+        operationState = .idle
+    }
 
     private func perform(_ title: String, body: @escaping (@escaping @Sendable (String) -> Void) async throws -> Void) {
         guard !isBusy else { return }
         isBusy = true
         operationTitle = title
         operationLog = ""
+        operationState = .running
+        operationMessage = "Подготавливаю подключение…"
         error = nil
+        appendLog(title + " · " + PourDate.full(Date()))
         operationTask = Task {
-            do {
-                try await body { [self] line in
-                    Task { @MainActor in self.appendLog(line) }
-                }
-            } catch {
-                self.error = error.localizedDescription
-                appendLog(error.localizedDescription)
+            let (stream, continuation) = AsyncStream<String>.makeStream()
+            let reader = Task { @MainActor in
+                for await line in stream { self.appendLog(line) }
             }
+            var failure: Error?
+            do {
+                try await body { continuation.yield($0) }
+            } catch {
+                failure = error
+            }
+            continuation.finish()
+            await reader.value
+            if let failure {
+                if failure is CancellationError || Task.isCancelled {
+                    operationState = .cancelled
+                    appendLog("Операция остановлена. Если начался деплой, проверь доступные копии в истории восстановлений.")
+                } else {
+                    operationState = .failed
+                    self.error = failure.localizedDescription
+                    appendLog(failure.localizedDescription)
+                }
+            } else {
+                operationState = .succeeded
+            }
+            appendLog(operationState.title)
             isBusy = false
             operationTask = nil
             let operationError = self.error
@@ -304,8 +417,18 @@ final class Workspace {
     }
 
     private func appendLog(_ text: String) {
-        let lines = (operationLog + "\n" + text).components(separatedBy: .newlines)
-        operationLog = lines.suffix(160).joined(separator: "\n")
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let combined = operationLog + (operationLog.isEmpty ? "" : "\n") + normalized
+        if combined.count > 1_000_000 {
+            let tail = combined.suffix(1_000_000)
+            operationLog = tail.firstIndex(of: "\n").map { String(tail[tail.index(after: $0)...]) } ?? String(tail)
+        } else {
+            operationLog = combined
+        }
+        if let stage = normalized.components(separatedBy: .newlines).last(where: {
+            $0.count < 180 && !$0.contains("/") && $0.range(of: "^[А-ЯЁ]", options: .regularExpression) != nil
+        }) { operationMessage = stage }
+        logReview.updateLog(operationLog, title: operationTitle)
     }
 
     private func verifyHost(_ connection: SSHConnection) async throws {
@@ -339,17 +462,18 @@ final class Workspace {
             do {
                 let connection = try ProjectConfiguration.read(in: project.url).connection()
                 try await verifyHost(connection)
-                try await GhosttyTerminal.open(connection: connection, title: project.name)
+                try await TerminalLauncher.open(connection: connection, title: project.name, preferences: preferences)
             } catch { self.error = error.localizedDescription }
         }
     }
 
-    var folderApplicationName: String { FolderOpener.applicationName }
+    var terminalApplicationName: String { preferences.terminalName }
+    var folderApplicationName: String { preferences.fileManagerName }
 
     func openDirectory(_ folder: URL? = nil) {
         guard let folder = folder ?? directory else { return }
         Task {
-            do { try await FolderOpener.open(folder) }
+            do { try await FolderOpener.open(folder, preferences: preferences) }
             catch { self.error = error.localizedDescription }
         }
     }

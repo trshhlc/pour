@@ -111,17 +111,20 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 13) {
+        HStack(spacing: 5) {
             Text("@pour 🪽").fontWeight(.semibold).foregroundStyle(PourStyle.primary)
             Spacer(minLength: 0)
             Button { workspace.openTerminal() } label: { Image(systemName: "terminal") }
-                .accessibilityLabel("Открыть SSH в Ghostty")
-                .help("SSH текущего проекта в Ghostty")
+                .accessibilityLabel("Открыть SSH в " + workspace.terminalApplicationName)
+                .help("SSH текущего проекта в " + workspace.terminalApplicationName)
                 .disabled(!workspace.canOpenTerminal)
             Button { workspace.openDirectory() } label: { Image(systemName: "folder") }
                 .accessibilityLabel("Открыть папку в " + workspace.folderApplicationName)
                 .help("Открыть текущую папку в " + workspace.folderApplicationName)
                 .disabled(workspace.directory == nil)
+            Button { workspace.showSettings() } label: { Image(systemName: "gearshape") }
+                .accessibilityLabel("Настройки приложения")
+                .help("Терминал и проводник (⌘,)")
         }
         .buttonStyle(PourButtonStyle(.icon))
         .foregroundStyle(PourStyle.secondary)
@@ -129,15 +132,16 @@ struct ContentView: View {
     }
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 12) {
             Spacer()
-            Text("Выбери папку с проектами.").foregroundStyle(PourStyle.secondary)
+            Text("Выбери папку с проектами.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(PourStyle.secondary)
             Button("Выбрать папку…") { workspace.chooseRoot() }
                 .buttonStyle(PourButtonStyle(.filled(PourStyle.accent))).foregroundStyle(.black)
             Spacer()
-            Spacer()
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 14)
     }
 
     private func folders(_ page: BrowserPage) -> some View {
@@ -175,15 +179,25 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 7) {
             Divider()
             HStack {
-                if workspace.isBusy { ProgressView().controlSize(.mini).transition(.opacity) }
-                Text(workspace.operationTitle)
+                if workspace.isBusy {
+                    ProgressView().controlSize(.mini).transition(.opacity)
+                } else {
+                    Image(systemName: workspace.operationState.symbol)
+                        .foregroundStyle(workspace.operationState.color)
+                }
+                Text(workspace.operationTitle).lineLimit(1)
                 Spacer(minLength: 1)
                 Button { workspace.showOperationLog() } label: { Image(systemName: "list.bullet.rectangle") }
                     .buttonStyle(PourButtonStyle(.icon))
                     .help("Открыть журнал").foregroundStyle(PourStyle.secondary)
+                if !workspace.isBusy {
+                    Button { workspace.dismissOperation() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(PourButtonStyle(.icon))
+                        .help("Скрыть результат").foregroundStyle(PourStyle.secondary)
+                }
             }
-            Text(workspace.operationLog.components(separatedBy: .newlines).suffix(3).joined(separator: "\n"))
-                .foregroundStyle(PourStyle.secondary).lineLimit(4)
+            Text(workspace.isBusy ? workspace.operationMessage : workspace.operationState.title)
+                .foregroundStyle(PourStyle.secondary).lineLimit(2)
             if workspace.isBusy {
                 Button("Остановить") { workspace.cancelOperation() }
                     .foregroundStyle(PourStyle.primary).transition(.opacity)

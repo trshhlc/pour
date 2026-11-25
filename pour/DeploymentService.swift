@@ -16,6 +16,8 @@ nonisolated struct DeploymentRecord: Codable, Sendable, Identifiable {
     let connectionKey: String
     var projectID: String? = nil
     var taskRelativePath: String? = nil
+    var summary: String? = nil
+    var previousDeploymentID: String? = nil
     let createdAt: Date
     var state: String
     var mutationsStarted = false
@@ -23,6 +25,60 @@ nonisolated struct DeploymentRecord: Codable, Sendable, Identifiable {
     var files: [FileEntry]
     var messages: [String]
     var error: String?
+}
+
+nonisolated struct DeploymentHistoryEntry: Identifiable, Sendable {
+    let id: String
+    let summary: String
+    let createdAt: Date
+    let finishedAt: Date?
+    let state: String
+    let fileCount: Int
+    let hasBackup: Bool
+    let isNextRestore: Bool
+    let error: String?
+}
+
+nonisolated struct DeploymentRestoreTarget: Sendable {
+    let deploymentID: String
+    let summary: String
+    let createdAt: Date
+    let fileCount: Int
+    let beforeDescription: String
+    let previousDeployment: DeploymentHistoryEntry?
+}
+
+nonisolated struct DeploymentHistory: Sendable {
+    let entries: [DeploymentHistoryEntry]
+    let backupCount: Int
+    let availableRestoreCount: Int
+    let nextRestore: DeploymentRestoreTarget?
+}
+
+nonisolated enum TaskDeploymentState: String, Sendable, Equatable {
+    case draft
+    case ready
+    case deployed
+    case changed
+    case invalid
+    case recoveryRequired
+}
+
+nonisolated struct TaskDeploymentStatus: Sendable, Equatable {
+    let state: TaskDeploymentState
+    let issues: [String]
+    let deploymentID: String?
+
+    var title: String {
+        switch state {
+        case .draft: return "Черновик"
+        case .ready: return "Готово к деплою"
+        case .deployed: return "Все правки залиты"
+        case .changed: return "Есть незалитые изменения"
+        case .invalid: return "Проверь комплект"
+        case .recoveryRequired: return "Требуется восстановление"
+        }
+    }
 }
 
 nonisolated struct LegacyHistorySelectionRequired: LocalizedError, Sendable {
@@ -56,6 +112,7 @@ nonisolated enum DeploymentService {
                                       projectPath: projectURL.standardizedFileURL.path,
                                       connectionKey: key(connection), createdAt: Date(), state: "preparing",
                                       files: [], messages: [])
+        record.summary = task.summary
         record.projectID = try projectIdentity(in: projectURL, create: true)?.id
         record.taskRelativePath = try relativeTaskPath(taskURL: taskURL, projectURL: projectURL)
         let directory = try recordDirectory(record.id)
@@ -95,6 +152,11 @@ nonisolated enum DeploymentService {
                 record.files.append(.init(path: file.path, operation: file.operation,
                                           beforeHash: current, afterHash: prepared[file.path]))
             }
+            if let previous, record.files.allSatisfy({ file in
+                previous.files.contains { $0.path == file.path && $0.afterHash == file.beforeHash }
+            }) {
+                record.previousDeploymentID = previous.id
+            }
             try save(record)
             let recheck = directory.appendingPathComponent("recheck", isDirectory: true)
             let stillCurrent = try await snapshot(connection: connection, paths: paths, into: recheck, log: log)
@@ -131,6 +193,7 @@ nonisolated enum DeploymentService {
     }
 
     static func restore(taskURL: URL, projectURL: URL, connection: SSHConnection,
+                        expectedRecordID: String? = nil,
                         log: @escaping @Sendable (String) -> Void) async throws -> DeploymentRecord {
         _ = try connection.validated()
         let projectLock = try acquireProjectLock(projectURL)
@@ -139,6 +202,9 @@ nonisolated enum DeploymentService {
         defer { releaseLock(lock) }
         guard var record = try records(taskURL: taskURL, projectURL: projectURL, connection: connection, forRestore: true)
             .first(where: restorable) else { throw Failure("Для этой задачи ещё нет сохранённой установки.") }
+        if let expectedRecordID, expectedRecordID != record.id {
+            throw Failure("История установок изменилась. Обнови её и подтверди актуальную версию для восстановления.")
+        }
         try validatePaths(record.files.map(\.path))
         let directory = try recordDirectory(record.id)
         let backup = directory.appendingPathComponent("backup", isDirectory: true)
@@ -183,6 +249,102 @@ nonisolated enum DeploymentService {
             try? save(record)
             throw error
         }
+    }
+
+    static func history(taskURL: URL, projectURL: URL, connection: SSHConnection) throws -> DeploymentHistory {
+        _ = try connection.validated()
+        let matching = try readOnlyRecords(taskURL: taskURL, projectURL: projectURL, connection: connection)
+        let next = matching.first(where: restorable)
+        let entries = matching.map { record in
+            let savedSummary = record.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return DeploymentHistoryEntry(id: record.id,
+                                          summary: savedSummary.flatMap { $0.isEmpty ? nil : $0 } ?? taskURL.lastPathComponent,
+                                          createdAt: record.createdAt, finishedAt: record.finishedAt,
+                                          state: record.state, fileCount: record.files.count,
+                                          hasBackup: record.mutationsStarted,
+                                          isNextRestore: record.id == next?.id, error: record.error)
+        }
+        var nextRestore: DeploymentRestoreTarget?
+        if let next, let entry = entries.first(where: { $0.id == next.id }) {
+            nextRestore = DeploymentRestoreTarget(deploymentID: entry.id, summary: entry.summary,
+                                                  createdAt: entry.createdAt, fileCount: entry.fileCount,
+                                                  beforeDescription: "Файлы задачи непосредственно перед этой загрузкой.",
+                                                  previousDeployment: entries.first { $0.id == next.previousDeploymentID })
+        }
+        return DeploymentHistory(entries: entries,
+                                 backupCount: entries.filter(\.hasBackup).count,
+                                 availableRestoreCount: matching.filter(restorable).count,
+                                 nextRestore: nextRestore)
+    }
+
+    static func taskStatus(taskURL: URL, projectURL: URL, connection: SSHConnection) throws -> TaskDeploymentStatus {
+        _ = try connection.validated()
+        let history = try readOnlyRecords(taskURL: taskURL, projectURL: projectURL, connection: connection)
+        if let interrupted = history.first(where: { restorable($0) && $0.state != "deployed" }) {
+            return TaskDeploymentStatus(state: .recoveryRequired,
+                                        issues: [interrupted.error ?? "Предыдущая операция не завершена. Сначала восстанови её файлы."],
+                                        deploymentID: interrupted.id)
+        }
+        let active = history.first { $0.state == "deployed" && $0.mutationsStarted }
+        let task: BrowserTask
+        do {
+            guard let current = try ProjectBrowser.load(root: projectURL, directory: taskURL).task else {
+                return payloadProblem(["Не найдено описание комплекта правок."], active: active)
+            }
+            task = current
+        } catch { return payloadProblem([error.localizedDescription], active: active) }
+
+        let expected = Set(task.files.filter { $0.operation != "delete" }.map(\.path))
+        var issues = task.issues
+        let actual: Set<String>
+        do {
+            let audit = try payloadFiles(in: taskURL.appendingPathComponent(task.legacy ? "deploy" : "patch"), expected: expected)
+            actual = audit.paths
+            issues.append(contentsOf: audit.issues)
+        } catch {
+            if error is CancellationError { throw error }
+            return payloadProblem(issues + [error.localizedDescription], active: active)
+        }
+        for path in actual.subtracting(expected).sorted() {
+            issues.append("Файл «\(path)» ещё не указан в manifest.json.")
+        }
+        for path in expected.subtracting(actual).sorted() {
+            issues.append("В комплекте отсутствует файл «\(path)».")
+        }
+        guard issues.isEmpty else { return payloadProblem(issues, active: active) }
+        guard !task.files.isEmpty else {
+            return TaskDeploymentStatus(state: active == nil ? .draft : .changed, issues: [], deploymentID: active?.id)
+        }
+
+        var currentPayload: [String: PayloadFile] = [:]
+        do {
+            try validatePaths(task.files.map(\.path))
+            for file in task.files {
+                try Task.checkCancellation()
+                guard ["create", "modify", "delete"].contains(file.operation) else {
+                    throw Failure("Неизвестная операция для «\(file.path)».")
+                }
+                let hash = file.operation == "delete" ? nil : try copyFile(
+                    from: taskURL.appendingPathComponent(task.legacy ? "deploy" : "patch"), relative: file.path, to: nil)
+                currentPayload[file.path] = PayloadFile(operation: file.operation, afterHash: hash)
+            }
+        } catch {
+            if error is CancellationError { throw error }
+            return payloadProblem([error.localizedDescription], active: active)
+        }
+        guard let active else {
+            return TaskDeploymentStatus(state: task.legacy || task.status == "ready" ? .ready : .draft,
+                                        issues: [], deploymentID: nil)
+        }
+        var deployedPayload: [String: PayloadFile] = [:]
+        for file in active.files {
+            guard deployedPayload[file.path] == nil else {
+                return payloadProblem(["В записи установки повторяется путь «\(file.path)»."], active: active)
+            }
+            deployedPayload[file.path] = PayloadFile(operation: file.operation, afterHash: file.afterHash)
+        }
+        return TaskDeploymentStatus(state: currentPayload == deployedPayload ? .deployed : .changed,
+                                    issues: [], deploymentID: active.id)
     }
 
     static func prepareHistory(taskURL: URL, projectURL: URL, connection: SSHConnection,
@@ -250,6 +412,11 @@ nonisolated enum DeploymentService {
                     && legacyRelativePath($0) == relative && candidates.contains($0.projectPath)
             }
         } catch { return false }
+    }
+
+    private static func newestFirst(_ lhs: DeploymentRecord, _ rhs: DeploymentRecord) -> Bool {
+        if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+        return lhs.id > rhs.id
     }
 
     private static func restorable(_ record: DeploymentRecord) -> Bool {
@@ -374,6 +541,59 @@ nonisolated enum DeploymentService {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    private struct PayloadFile: Equatable {
+        let operation: String
+        let afterHash: String?
+    }
+
+    private static func payloadProblem(_ issues: [String], active: DeploymentRecord?) -> TaskDeploymentStatus {
+        var seen = Set<String>()
+        return TaskDeploymentStatus(state: active == nil ? .invalid : .changed,
+                                    issues: issues.filter { seen.insert($0).inserted }, deploymentID: active?.id)
+    }
+
+    private static func payloadFiles(in folder: URL, expected: Set<String>) throws -> (paths: Set<String>, issues: [String]) {
+        guard pathExists(folder.path) else { return ([], []) }
+        guard try fm.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType == .typeDirectory else {
+            return ([], ["Папка \(folder.lastPathComponent) должна быть обычной папкой."])
+        }
+        var pending = [(url: folder, relative: "")]
+        var paths = Set<String>()
+        var issues: [String] = []
+        while let directory = pending.popLast() {
+            try Task.checkCancellation()
+            for file in try fm.contentsOfDirectory(at: directory.url, includingPropertiesForKeys: nil) {
+                let relative = directory.relative.isEmpty ? file.lastPathComponent : directory.relative + "/" + file.lastPathComponent
+                let type = try fm.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType
+                switch type {
+                case .typeDirectory: pending.append((url: file, relative: relative))
+                case .typeRegular:
+                    if file.lastPathComponent != ".DS_Store" || expected.contains(relative) { paths.insert(relative) }
+                default: issues.append("Недопустимый файл или ссылка в комплекте: \(relative).")
+                }
+            }
+        }
+        return (paths, issues)
+    }
+
+    private static func readOnlyRecords(taskURL: URL, projectURL: URL, connection: SSHConnection) throws -> [DeploymentRecord] {
+        let relative = try relativeTaskPath(taskURL: taskURL, projectURL: projectURL)
+        let identity = try projectIdentity(in: projectURL, create: false)
+        let all = try loadRecords(createStore: false)
+        let targetKey = key(connection)
+        let currentPath = projectURL.standardizedFileURL.path
+        let boundPaths = Set(all.filter { identity != nil && $0.projectID == identity?.id }.map(\.projectPath))
+            .union(identity?.pendingLegacyPaths ?? [])
+        return all.filter { record in
+            guard record.connectionKey == targetKey else { return false }
+            if let identity, record.projectID == identity.id {
+                return record.taskRelativePath == relative
+            }
+            return record.projectID == nil && legacyRelativePath(record) == relative
+                && (record.projectPath == currentPath || boundPaths.contains(record.projectPath))
+        }.sorted(by: newestFirst)
+    }
+
     // The target lock is already held by deploy, restore, prepareHistory or adoptLegacyHistory.
     private static func records(taskURL: URL, projectURL: URL, connection: SSHConnection,
                                 forRestore: Bool = false) throws -> [DeploymentRecord] {
@@ -399,7 +619,7 @@ nonisolated enum DeploymentService {
         try finishMigration(in: projectURL, identity: identity)
         let matching = history.filter {
             $0.projectID == identity.id && $0.taskRelativePath == relative && $0.connectionKey == key(connection)
-        }.sorted { $0.createdAt > $1.createdAt }
+        }.sorted(by: newestFirst)
         if forRestore, existingID != nil, !matching.contains(where: restorable) {
             let candidates = anonymousLegacyProjectPaths(in: history, taskRelativePath: relative,
                                                          projectURL: projectURL, connectionKey: key(connection),

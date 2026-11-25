@@ -178,14 +178,14 @@ nonisolated enum ProjectBrowser {
         }
         // Inspect this bundle only when its card is opened. Never follow directory links.
         let deploy = directory.appendingPathComponent("deploy")
-        var pending = [deploy]
+        var pending = [(url: deploy, components: [String]())]
         while let parent = pending.popLast() {
             do {
-                for url in try fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil) {
-                    let parts = Array(url.pathComponents.dropFirst(deploy.pathComponents.count))
+                for url in try fm.contentsOfDirectory(at: parent.url, includingPropertiesForKeys: nil) {
+                    let parts = parent.components + [url.lastPathComponent]
                     let path = parts.joined(separator: "/")
                     switch try itemType(url) {
-                    case .typeDirectory: pending.append(url)
+                    case .typeDirectory: pending.append((url: url, components: parts))
                     case .typeRegular:
                         let oldFile = try bundleFileType(under: directory, components: ["rollback"] + parts)
                         if let oldFile, oldFile != .typeRegular {
@@ -196,7 +196,7 @@ nonisolated enum ProjectBrowser {
                     }
                 }
             } catch {
-                issues.append("\(parent.lastPathComponent): \(error.localizedDescription)")
+                issues.append("\(parent.url.lastPathComponent): \(error.localizedDescription)")
             }
         }
         let title = readme?.components(separatedBy: .newlines).first(where: { $0.hasPrefix("# ") })

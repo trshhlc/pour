@@ -11,13 +11,11 @@ struct TaskCard: View {
             VStack(alignment: .leading, spacing: 15) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(task.summary).fontWeight(.semibold).textSelection(.enabled)
-                    if !task.legacy {
-                        Text(task.issues.isEmpty && task.status == "ready" ? "Комплект подготовлен" : task.status == "draft" ? "Черновик" : "Проверь комплект")
-                            .foregroundStyle(task.issues.isEmpty && task.status == "ready" ? PourStyle.deploy : PourStyle.secondary)
-                            .contentTransition(.opacity)
-                            .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: task.status)
-                            .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: task.issues.count)
-                    }
+                    Text(statusTitle)
+                        .foregroundStyle(statusColor)
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: statusTitle)
+                        .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: workspace.taskStatus?.state)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -34,6 +32,27 @@ struct TaskCard: View {
                     .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
                     .disabled(!workspace.canRestore)
 
+                    VStack(alignment: .leading, spacing: 6) {
+                        if workspace.isLoadingHistory {
+                            Text("Читаю историю…").foregroundStyle(PourStyle.secondary)
+                        } else if let history = workspace.deploymentHistory {
+                            Text("Копий: \(history.backupCount) · Шагов: \(history.availableRestoreCount)")
+                                .foregroundStyle(PourStyle.secondary)
+                            if let next = history.nextRestore {
+                                Text("Откат на один шаг: до деплоя " + PourDate.compact(next.createdAt))
+                                    .foregroundStyle(PourStyle.secondary)
+                            } else if history.entries.isEmpty {
+                                Text(workspace.canRestore ? "Найдены прежние копии — открой историю." : "Копия появится перед первым деплоем.")
+                                    .foregroundStyle(PourStyle.secondary)
+                            }
+                        }
+                        Button { workspace.showHistory() } label: {
+                            Label("История восстановлений", systemImage: "clock.arrow.circlepath")
+                        }
+                        .buttonStyle(PourButtonStyle(.plain))
+                        .foregroundStyle(PourStyle.secondary)
+                    }
+
                     if project?.credentialID == nil {
                         Button("Настроить подключение") { workspace.editProject() }
                             .buttonStyle(PourButtonStyle(.plain))
@@ -42,15 +61,15 @@ struct TaskCard: View {
                     }
                 }
 
-                if !task.issues.isEmpty {
+                if !issues.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(task.issues.indices, id: \.self) { index in
-                            Label(task.issues[index], systemImage: "exclamationmark.circle")
+                        ForEach(issues.indices, id: \.self) { index in
+                            Label(issues[index], systemImage: "exclamationmark.circle")
                                 .foregroundStyle(.orange)
                                 .transition(.opacity)
                         }
                     }
-                    .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: task.issues.count)
+                    .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: issues.count)
                 }
 
                 if task.legacy {
@@ -78,15 +97,24 @@ struct TaskCard: View {
                 } else if !task.files.isEmpty {
                     Divider()
                     Text("Изменения · \(task.files.count)").fontWeight(.semibold)
+                    HStack(spacing: 12) {
+                        changeCount("create", symbol: "plus", color: PourStyle.deploy)
+                        changeCount("modify", symbol: "pencil", color: PourStyle.task)
+                        changeCount("delete", symbol: "minus", color: .orange)
+                    }
                     ForEach(Array(task.files.enumerated()), id: \.offset) { _, file in
                         Button { workspace.showDifference(file.path, operation: file.operation) } label: {
                             HStack(alignment: .top, spacing: 6) {
                                 Image(systemName: file.operation == "create" ? "plus" : file.operation == "delete" ? "minus" : "pencil")
-                                    .foregroundStyle(PourStyle.secondary)
-                                Text(file.path)
-                                    .font(.system(size: 13, design: .monospaced))
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .foregroundStyle(file.operation == "create" ? PourStyle.deploy : file.operation == "delete" ? .orange : PourStyle.task)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text((file.path as NSString).lastPathComponent).lineLimit(2)
+                                    let parent = (file.path as NSString).deletingLastPathComponent
+                                    if !parent.isEmpty {
+                                        Text(parent).foregroundStyle(PourStyle.secondary)
+                                            .lineLimit(1).truncationMode(.middle)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                         .buttonStyle(PourButtonStyle(.row))
@@ -110,5 +138,36 @@ struct TaskCard: View {
             .padding(.bottom, 14)
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private func changeCount(_ operation: String, symbol: String, color: Color) -> some View {
+        Label(String(task.files.filter { $0.operation == operation }.count), systemImage: symbol)
+            .foregroundStyle(color)
+            .accessibilityLabel((operation == "create" ? "Новых: " : operation == "delete" ? "Удалённых: " : "Изменённых: ") + String(task.files.filter { $0.operation == operation }.count))
+    }
+
+    private var statusTitle: String {
+        if workspace.isLoadingHistory { return "Проверяю изменения…" }
+        if let status = workspace.taskStatus { return status.title }
+        if workspace.historyError != nil { return "Не удалось проверить статус" }
+        return task.files.isEmpty && task.status == "draft" ? "Черновик" : "Проверяю изменения…"
+    }
+
+    private var statusColor: Color {
+        guard !workspace.isLoadingHistory, let status = workspace.taskStatus else {
+            return workspace.historyError == nil ? PourStyle.secondary : .orange
+        }
+        switch status.state {
+        case .draft: return PourStyle.secondary
+        case .ready: return PourStyle.task
+        case .deployed: return PourStyle.deploy
+        case .changed: return PourStyle.pending
+        case .invalid, .recoveryRequired: return .orange
+        }
+    }
+
+    private var issues: [String] {
+        var seen = Set<String>()
+        return (task.issues + (workspace.taskStatus?.issues ?? [])).filter { seen.insert($0).inserted }
     }
 }
