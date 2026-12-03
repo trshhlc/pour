@@ -1,7 +1,7 @@
 import CoreServices
 import Foundation
 
-// One recursive stream per open task. Events ask Workspace to read the current files again.
+// Observe the open task or task list so Workspace can refresh after edits.
 @MainActor
 final class TaskChangeObserver {
     private var stream: FSEventStreamRef?

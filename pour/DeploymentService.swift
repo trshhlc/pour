@@ -280,6 +280,27 @@ nonisolated enum DeploymentService {
     static func taskStatus(taskURL: URL, projectURL: URL, connection: SSHConnection) throws -> TaskDeploymentStatus {
         _ = try connection.validated()
         let history = try readOnlyRecords(taskURL: taskURL, projectURL: projectURL, connection: connection)
+        return try taskStatus(taskURL: taskURL, projectURL: projectURL, history: history)
+    }
+
+    static func deployedTaskStates(in folders: [BrowserFolder], projectURL: URL) throws -> [URL: TaskDeploymentState] {
+        let connection = try ProjectConfiguration.read(in: projectURL).connection()
+        let history = try readOnlyProjectHistory(projectURL: projectURL, connection: connection)
+        var deployed: [URL: TaskDeploymentState] = [:]
+        for folder in folders where folder.kind == .task {
+            try Task.checkCancellation()
+            let relative = try relativeTaskPath(taskURL: folder.url, projectURL: projectURL)
+            guard let records = history[relative],
+                  records.contains(where: { $0.state == "deployed" && $0.mutationsStarted }) else { continue }
+            let state = try taskStatus(taskURL: folder.url, projectURL: projectURL, history: records).state
+            if state == .deployed || state == .changed {
+                deployed[folder.url] = state
+            }
+        }
+        return deployed
+    }
+
+    private static func taskStatus(taskURL: URL, projectURL: URL, history: [DeploymentRecord]) throws -> TaskDeploymentStatus {
         if let interrupted = history.first(where: { restorable($0) && $0.state != "deployed" }) {
             return TaskDeploymentStatus(state: .recoveryRequired,
                                         issues: [interrupted.error ?? "Предыдущая операция не завершена. Сначала восстанови её файлы."],
@@ -578,20 +599,28 @@ nonisolated enum DeploymentService {
 
     private static func readOnlyRecords(taskURL: URL, projectURL: URL, connection: SSHConnection) throws -> [DeploymentRecord] {
         let relative = try relativeTaskPath(taskURL: taskURL, projectURL: projectURL)
+        return try readOnlyProjectHistory(projectURL: projectURL, connection: connection)[relative] ?? []
+    }
+
+    private static func readOnlyProjectHistory(projectURL: URL, connection: SSHConnection) throws -> [String: [DeploymentRecord]] {
         let identity = try projectIdentity(in: projectURL, create: false)
         let all = try loadRecords(createStore: false)
         let targetKey = key(connection)
         let currentPath = projectURL.standardizedFileURL.path
         let boundPaths = Set(all.filter { identity != nil && $0.projectID == identity?.id }.map(\.projectPath))
             .union(identity?.pendingLegacyPaths ?? [])
-        return all.filter { record in
-            guard record.connectionKey == targetKey else { return false }
+        var history: [String: [DeploymentRecord]] = [:]
+        for record in all.sorted(by: newestFirst) where record.connectionKey == targetKey {
             if let identity, record.projectID == identity.id {
-                return record.taskRelativePath == relative
+                if let relative = record.taskRelativePath {
+                    history[relative, default: []].append(record)
+                }
+            } else if record.projectID == nil, let relative = legacyRelativePath(record),
+                      record.projectPath == currentPath || boundPaths.contains(record.projectPath) {
+                history[relative, default: []].append(record)
             }
-            return record.projectID == nil && legacyRelativePath(record) == relative
-                && (record.projectPath == currentPath || boundPaths.contains(record.projectPath))
-        }.sorted(by: newestFirst)
+        }
+        return history
     }
 
     // The target lock is already held by deploy, restore, prepareHistory or adoptLegacyHistory.

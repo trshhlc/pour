@@ -156,16 +156,18 @@ struct ContentView: View {
                         .foregroundStyle(PourStyle.secondary).padding(7)
                 }
                 ForEach(page.folders, id: \.url) { item in
+                    let state = workspace.deployedTaskStates[item.url]
                     Button { workspace.open(item.url) } label: {
                         HStack(spacing: 9) {
-                            Image(systemName: item.kind == .task ? "shippingbox" : item.kind == .project ? "square.stack.3d.up" : "folder")
-                                .foregroundStyle(item.kind == .task ? PourStyle.task : PourStyle.secondary).frame(width: 18)
+                            folderIcon(item.kind, state: state)
                             Text(item.name).lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Image(systemName: "chevron.forward").foregroundStyle(PourStyle.secondary.opacity(0.65))
                         }
                     }
                     .buttonStyle(PourButtonStyle(.row)).help(item.name).disabled(workspace.isBusy)
+                    .accessibilityValue(state == .changed ? "Залита предыдущая версия, есть незалитые изменения" :
+                        state == .deployed ? "Все правки залиты" : "")
                     .contextMenu {
                         Button("Открыть в " + workspace.folderApplicationName) { workspace.openDirectory(item.url) }
                     }
@@ -173,6 +175,34 @@ struct ContentView: View {
             }
             .padding(.horizontal, 7).padding(.top, 5).padding(.bottom, 10)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func folderIcon(_ kind: BrowserFolder.Kind, state: TaskDeploymentState?) -> some View {
+        HStack(spacing: 2) {
+            ZStack {
+                if state == .deployed || state == .changed {
+                    Image(systemName: "checkmark.circle").foregroundStyle(PourStyle.deploy)
+                        .transition(.opacity)
+                } else {
+                    Image(systemName: kind == .task ? "shippingbox" : kind == .project ? "square.stack.3d.up" : "folder")
+                        .foregroundStyle(kind == .task ? PourStyle.task : PourStyle.secondary)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: 18)
+            ZStack {
+                Color.clear
+                if state == .changed {
+                    Image(systemName: "exclamationmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(PourStyle.pending)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: 5, height: 14)
+        }
+        .accessibilityHidden(true)
+        .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: state)
     }
 
     private var operationStatus: some View {

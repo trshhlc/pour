@@ -21,6 +21,18 @@ nonisolated struct ProjectConfiguration: Codable, Sendable {
         ".git/", ".svn/", "node_modules/", "cache/", "managed_cache/", "stack_cache/", "*.log"
     ]
 
+    private static let snapshotImageExclusions = [
+        "avif", "bmp", "gif", "heic", "heif", "ico", "jpeg", "jpg", "jxl",
+        "png", "apng", "svg", "svgz", "tif", "tiff", "webp"
+    ].map { ext in
+        // rsync matches case-sensitive globs, so cover mixed-case extensions too.
+        "*." + ext.map { "[\($0)\($0.uppercased())]" }.joined()
+    }
+
+    var snapshotExclusions: [String] {
+        (exclusions ?? Self.defaultExclusions) + Self.snapshotImageExclusions
+    }
+
     static func read(in project: URL) throws -> Self {
         let url = project.appendingPathComponent("project.json")
         guard try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,

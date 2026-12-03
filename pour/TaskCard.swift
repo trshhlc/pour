@@ -7,6 +7,9 @@ struct TaskCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let messages = issues
+        let isDeployed = workspace.taskStatus?.state == .deployed
+        let showsDeploy = !isDeployed && (workspace.taskStatus != nil || !workspace.isLoadingHistory)
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -19,12 +22,15 @@ struct TaskCard: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Button { workspace.deploy() } label: {
-                        Text("Деплой").frame(maxWidth: .infinity)
+                    if showsDeploy {
+                        Button { workspace.deploy() } label: {
+                            Text("Деплой").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(PourButtonStyle(.filled(PourStyle.deploy)))
+                        .foregroundStyle(.black)
+                        .disabled(!workspace.canDeploy)
+                        .transition(.opacity)
                     }
-                    .buttonStyle(PourButtonStyle(.filled(PourStyle.deploy)))
-                    .foregroundStyle(.black)
-                    .disabled(!workspace.canDeploy)
 
                     Button { workspace.restore() } label: {
                         Text("Восстановление").frame(maxWidth: .infinity)
@@ -60,16 +66,17 @@ struct TaskCard: View {
                             .disabled(workspace.isBusy || project == nil)
                     }
                 }
+                .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: showsDeploy)
 
-                if !issues.isEmpty {
+                if !messages.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(issues.indices, id: \.self) { index in
-                            Label(issues[index], systemImage: "exclamationmark.circle")
+                        ForEach(messages, id: \.self) { message in
+                            Label(message, systemImage: "exclamationmark.circle")
                                 .foregroundStyle(.orange)
                                 .transition(.opacity)
                         }
                     }
-                    .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: issues.count)
+                    .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: messages)
                 }
 
                 if task.legacy {

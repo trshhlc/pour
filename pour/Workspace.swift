@@ -17,6 +17,7 @@ final class Workspace {
     private(set) var operationMessage = ""
     private(set) var deploymentHistory: DeploymentHistory?
     private(set) var taskStatus: TaskDeploymentStatus?
+    private(set) var deployedTaskStates: [URL: TaskDeploymentState] = [:]
     private(set) var historyError: String?
     private(set) var isLoadingHistory = false
     let preferences = AppPreferences.shared
@@ -34,6 +35,7 @@ final class Workspace {
     @ObservationIgnored private lazy var settingsWindow = AppSettingsWindow(preferences: preferences)
     @ObservationIgnored private lazy var historyWindow = DeploymentHistoryWindow(workspace: self)
     @ObservationIgnored private let taskChanges = TaskChangeObserver()
+    @ObservationIgnored private var folderStatusCheck: Task<[URL: TaskDeploymentState], Never>?
 
     func showSettings() { settingsWindow.show() }
 
@@ -109,6 +111,8 @@ final class Workspace {
         directoryBookmark = try? folder.bookmarkData(options: .minimalBookmark)
         projectBookmark = nil
         page = nil
+        taskStatus = nil
+        deployedTaskStates = [:]
         taskChanges.stop()
         load(root, folder)
     }
@@ -122,6 +126,10 @@ final class Workspace {
            current.pathComponents.starts(with: project.pathComponents) {
             editingProject = project
         }
+        if current.path != directory.path {
+            taskStatus = nil
+            deployedTaskStates = [:]
+        }
         self.directory = current
         directoryBookmark = try? current.bookmarkData(options: .minimalBookmark)
         error = nil
@@ -132,7 +140,7 @@ final class Workspace {
         guard !isBusy, let current = directory else { return }
         if let relocated = relocatedDirectory(), current.path != relocated.path {
             refresh()
-        } else if page?.task != nil {
+        } else if let page, page.task != nil || page.folders.contains(where: { $0.kind == .task }) {
             refresh()
         }
     }
@@ -152,9 +160,10 @@ final class Workspace {
     private func load(_ root: URL, _ folder: URL) {
         let id = UUID()
         loadID = id
+        folderStatusCheck?.cancel()
+        folderStatusCheck = nil
         isLoading = true
         deploymentHistory = nil
-        taskStatus = nil
         historyError = nil
         isLoadingHistory = false
         Task { [self] in
@@ -167,20 +176,52 @@ final class Workspace {
             case .success(let fresh):
                 page = fresh
                 projectBookmark = try? fresh.project?.url.bookmarkData(options: .minimalBookmark)
-                loadHistory(page: fresh, directory: folder, id: id)
+                let hasTasks = fresh.folders.contains { $0.kind == .task }
                 if fresh.task != nil {
+                    deployedTaskStates = [:]
+                    loadHistory(page: fresh, directory: folder, id: id)
+                } else {
+                    taskStatus = nil
+                    loadFolderStatuses(page: fresh, hasTasks: hasTasks, id: id)
+                }
+                if fresh.task != nil || hasTasks {
                     taskChanges.watch(folder) { [weak self] in
-                        guard let self, !self.isBusy, self.page?.task != nil else { return }
+                        guard let self, !self.isBusy else { return }
                         self.refresh()
                     }
                 } else { taskChanges.stop() }
-            case .failure(let failure): page = nil; error = failure.localizedDescription
+            case .failure(let failure):
+                taskChanges.stop()
+                page = nil
+                taskStatus = nil
+                deployedTaskStates = [:]
+                error = failure.localizedDescription
             }
         }
     }
 
+    private func loadFolderStatuses(page: BrowserPage, hasTasks: Bool, id: UUID) {
+        guard hasTasks, let project = page.project else {
+            deployedTaskStates = [:]
+            return
+        }
+        let check = Task.detached(priority: .utility) {
+            (try? DeploymentService.deployedTaskStates(in: page.folders, projectURL: project.url)) ?? [:]
+        }
+        folderStatusCheck = check
+        Task {
+            let result = await check.value
+            guard id == loadID else { return }
+            deployedTaskStates = result
+            folderStatusCheck = nil
+        }
+    }
+
     private func loadHistory(page: BrowserPage, directory: URL, id: UUID) {
-        guard page.task != nil, let project = page.project else { return }
+        guard let project = page.project else {
+            taskStatus = nil
+            return
+        }
         isLoadingHistory = true
         Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -197,7 +238,9 @@ final class Workspace {
             case .success(let details):
                 deploymentHistory = details.0
                 taskStatus = details.1
-            case .failure(let failure): historyError = failure.localizedDescription
+            case .failure(let failure):
+                taskStatus = nil
+                historyError = failure.localizedDescription
             }
         }
     }
@@ -267,7 +310,7 @@ final class Workspace {
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: staging) }
             try await RemoteTransport.download(connection: connection, remotePath: connection.remoteRoot,
-                local: staging, excludes: config.exclusions ?? ProjectConfiguration.defaultExclusions, log: log)
+                local: staging, excludes: config.snapshotExclusions, log: log)
             if FileManager.default.fileExists(atPath: destination.path) {
                 let previous = folder.appendingPathComponent(".pour-previous-" + UUID().uuidString)
                 try FileManager.default.moveItem(at: destination, to: previous)
@@ -282,9 +325,9 @@ final class Workspace {
     }
 
     var canDeploy: Bool {
-        guard !isBusy, let task = page?.task, page?.project != nil else { return false }
+        guard !isBusy, !isLoading, let task = page?.task, page?.project != nil else { return false }
         guard !isLoadingHistory, let taskStatus, taskStatus.issues.isEmpty,
-              taskStatus.state != .recoveryRequired else { return false }
+              taskStatus.state == .ready || taskStatus.state == .changed else { return false }
         return task.issues.isEmpty && !task.files.isEmpty && (task.legacy || task.status == "ready")
     }
 
