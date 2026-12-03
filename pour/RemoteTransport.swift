@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 nonisolated struct TransportError: LocalizedError, Sendable {
     let errorDescription: String?
@@ -38,14 +39,80 @@ nonisolated struct HostIdentity: Sendable {
 nonisolated enum RemoteTransport {
     typealias Logger = @Sendable (String) -> Void
 
-    static func hostKeys(_ connection: SSHConnection) async throws -> HostIdentity {
+    private struct SharedConnection: Sendable {
+        let connection: SSHConnection
+        let socket: String
+    }
+
+    @TaskLocal private static var sharedConnection: SharedConnection?
+
+    static func withSharedConnection<T: Sendable>(_ connection: SSHConnection, log: Logger,
+                                                   body: @Sendable () async throws -> T) async throws -> T {
+        let connection = try connection.validated()
+        var template = FileManager.default.temporaryDirectory.appendingPathComponent("p.XXXXXX").path.utf8CString
+        // OpenSSH appends a dot and sixteen characters while creating the socket.
+        guard template.count + 2 + 17 <= MemoryLayout.size(ofValue: sockaddr_un().sun_path),
+              let directory = template.withUnsafeMutableBufferPointer({ buffer in
+                  mkdtemp(buffer.baseAddress!).map { String(cString: $0) }
+              }) else {
+            log("Общее SSH-соединение здесь недоступно. Использую отдельные подключения.")
+            return try await body()
+        }
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let path = directory + "/s"
+        let socket = path.replacingOccurrences(of: "%", with: "%%")
+        let base = try sshArguments(connection)
+        let close = base + ["-S", socket, "-O", "exit", connection.host]
+
+        do {
+            log("Открываю SSH-соединение для операции.")
+            let started = ContinuousClock.now
+            let environment = try authenticationEnvironment(connection)
+            do {
+                _ = try await CommandRunner.run("/usr/bin/ssh",
+                    base + ["-S", socket, "-o", "ControlMaster=auto", "-o", "ControlPersist=20",
+                            connection.host, "true"], environment: environment)
+            } catch {
+                log("Тайминг · Открытие SSH: " + DeploymentService.elapsed(since: started))
+                throw error
+            }
+            log("Тайминг · Открытие SSH: " + DeploymentService.elapsed(since: started))
+            guard FileManager.default.fileExists(atPath: path) else {
+                log("Общее SSH-соединение не открылось. Использую отдельные подключения.")
+                return try await body()
+            }
+            log("SSH-соединение открыто. Переиспользую его для проверок и передачи файлов.")
+            let result = try await $sharedConnection.withValue(SharedConnection(connection: connection, socket: socket)) {
+                try await body()
+            }
+            await closeSharedConnection(path: path, arguments: close)
+            return result
+        } catch {
+            await closeSharedConnection(path: path, arguments: close)
+            throw error
+        }
+    }
+
+    private static func closeSharedConnection(path: String, arguments: [String]) async {
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        // Cleanup must also run when the operation was cancelled.
+        await Task.detached {
+            _ = try? await CommandRunner.run("/usr/bin/ssh", arguments)
+        }.value
+    }
+
+    static func hostKeys(_ connection: SSHConnection, scanKnown: Bool = true) async throws -> HostIdentity {
         let connection = try connection.validated()
         let paths = try storage()
         let existing = try await CommandRunner.run("/usr/bin/ssh-keygen", ["-F", connection.hostLabel, "-f", paths.knownHosts.path], allowedExitCodes: [0, 1])
+        let old = existing.output.split(separator: "\n").filter { !$0.hasPrefix("#") }.map(String.init)
+        // The actual SSH handshake still checks the saved keys with StrictHostKeyChecking=yes.
+        if !scanKnown, !old.isEmpty {
+            return HostIdentity(known: true, fingerprint: "", keyLines: "")
+        }
         let scan = try await CommandRunner.run("/usr/bin/ssh-keyscan", ["-T", "10", "-p", String(connection.port), connection.host])
         let keys = scan.output.split(separator: "\n").filter { !$0.hasPrefix("#") && $0.split(separator: " ").count >= 3 }.map(String.init)
         guard !keys.isEmpty else { throw TransportError("Сервер не предоставил ключ SSH. Проверь адрес и порт.") }
-        let old = existing.output.split(separator: "\n").filter { !$0.hasPrefix("#") }.map(String.init)
         if !old.isEmpty && Set(old.map(keyValue)).isDisjoint(with: Set(keys.map(keyValue))) {
             throw TransportError("Ключ SSH-сервера изменился. Подключение остановлено. Сверь новый ключ с администратором сервера.")
         }
@@ -179,12 +246,15 @@ nonisolated enum RemoteTransport {
         } else {
             trust = ["-o", "UserKnownHostsFile=" + sshConfigQuote(try storage().knownHosts.path)]
         }
+        let reuse = !externalTerminal && sharedConnection?.connection == connection
+            ? sharedConnection.map { ["-S", $0.socket, "-o", "ControlMaster=no"] } ?? []
+            : []
         return ["-F", "/dev/null", "-p", String(connection.port), "-l", connection.user,
                 "-o", "StrictHostKeyChecking=yes"] + trust +
                ["-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=15",
                 "-o", "ConnectionAttempts=1", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
                 "-o", "NumberOfPasswordPrompts=1", "-o", "PreferredAuthentications=password,keyboard-interactive",
-                "-o", "PubkeyAuthentication=no", "-o", "LogLevel=ERROR"]
+                "-o", "PubkeyAuthentication=no", "-o", "LogLevel=ERROR"] + reuse
     }
 
     private static func sshConfigQuote(_ value: String) -> String {

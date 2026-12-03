@@ -159,7 +159,8 @@ nonisolated enum DeploymentService {
             }
             try save(record)
             let recheck = directory.appendingPathComponent("recheck", isDirectory: true)
-            let stillCurrent = try await snapshot(connection: connection, paths: paths, into: recheck, log: log)
+            note("Проверяю файлы перед деплоем.", record: &record, log: log)
+            let stillCurrent = try await verifyFiles(connection: connection, paths: paths, fallback: recheck, log: log)
             guard before == stillCurrent else { throw Failure("Файлы на сервере изменились во время проверки. Повтори установку после сверки.") }
             try Task.checkCancellation()
             record.state = "deploying"
@@ -168,13 +169,16 @@ nonisolated enum DeploymentService {
             try save(record)
             let uploads = record.files.filter { $0.afterHash != nil }.map(\.path)
             if !uploads.isEmpty {
-                try await RemoteTransport.upload(connection: connection, local: patch,
-                                                 remotePath: connection.remoteRoot, files: uploads, log: log)
+                try await measured("Загрузка правок", log: log) {
+                    try await RemoteTransport.upload(connection: connection, local: patch,
+                                                     remotePath: connection.remoteRoot, files: uploads, log: log)
+                }
             }
             let deletions = record.files.filter { $0.afterHash == nil }.map(\.path)
             if !deletions.isEmpty { try await remove(connection: connection, paths: deletions, log: log) }
             let verify = directory.appendingPathComponent("verification", isDirectory: true)
-            let actual = try await snapshot(connection: connection, paths: paths, into: verify, log: log)
+            note("Проверяю файлы после деплоя.", record: &record, log: log)
+            let actual = try await verifyFiles(connection: connection, paths: paths, fallback: verify, log: log)
             guard record.files.allSatisfy({ actual[$0.path] == $0.afterHash }) else {
                 throw Failure("Передача завершилась, но проверка содержимого не совпала. Доступно восстановление из сохранённой копии.")
             }
@@ -209,14 +213,17 @@ nonisolated enum DeploymentService {
         let directory = try recordDirectory(record.id)
         let backup = directory.appendingPathComponent("backup", isDirectory: true)
         do {
+            note("Проверяю локальную резервную копию.", record: &record, log: log)
+            let localCheck = ContinuousClock.now
             for file in record.files where file.beforeHash != nil {
                 guard try copyFile(from: backup, relative: file.path, to: nil) == file.beforeHash else {
                     throw Failure("Резервная копия «\(file.path)» повреждена. Восстановление остановлено.")
                 }
             }
+            log("Тайминг · Проверка локальной копии: " + elapsed(since: localCheck))
             let check = directory.appendingPathComponent("restore-check-" + UUID().uuidString, isDirectory: true)
             note("Проверяю сервер перед восстановлением.", record: &record, log: log)
-            let actual = try await snapshot(connection: connection, paths: record.files.map(\.path), into: check, log: log)
+            let actual = try await verifyFiles(connection: connection, paths: record.files.map(\.path), fallback: check, log: log)
             for file in record.files {
                 guard actual[file.path] == file.afterHash || actual[file.path] == file.beforeHash else {
                     throw Failure("Файл «\(file.path)» изменён после установки. Восстановление остановлено, чтобы сохранить последующие правки.")
@@ -228,13 +235,16 @@ nonisolated enum DeploymentService {
             note("Восстанавливаю версии, сохранённые перед деплоем.", record: &record, log: log)
             let existing = record.files.filter { $0.beforeHash != nil }.map(\.path)
             if !existing.isEmpty {
-                try await RemoteTransport.upload(connection: connection, local: backup,
-                                                 remotePath: connection.remoteRoot, files: existing, log: log)
+                try await measured("Загрузка резервной копии", log: log) {
+                    try await RemoteTransport.upload(connection: connection, local: backup,
+                                                     remotePath: connection.remoteRoot, files: existing, log: log)
+                }
             }
             let created = record.files.filter { $0.beforeHash == nil }.map(\.path)
             if !created.isEmpty { try await remove(connection: connection, paths: created, log: log) }
             let verify = directory.appendingPathComponent("restore-verification-" + UUID().uuidString, isDirectory: true)
-            let restored = try await snapshot(connection: connection, paths: record.files.map(\.path), into: verify, log: log)
+            note("Проверяю файлы после восстановления.", record: &record, log: log)
+            let restored = try await verifyFiles(connection: connection, paths: record.files.map(\.path), fallback: verify, log: log)
             guard record.files.allSatisfy({ restored[$0.path] == $0.beforeHash }) else {
                 throw Failure("Проверка восстановления не совпала. Копия сохранена, операцию можно повторить.")
             }
@@ -447,16 +457,90 @@ nonisolated enum DeploymentService {
     private static func snapshot(connection: SSHConnection, paths: [String], into folder: URL,
                                  log: @escaping @Sendable (String) -> Void) async throws -> [String: String] {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let present = try await presence(connection: connection, paths: paths)
-        if !present.isEmpty {
-            try await RemoteTransport.download(connection: connection, remotePath: connection.remoteRoot,
-                                               local: folder, excludes: [], files: present, log: log)
+        let present = try await measured("Проверка путей перед скачиванием", log: log) {
+            try await presence(connection: connection, paths: paths)
         }
+        if !present.isEmpty {
+            try await measured("Скачивание файлов (\(present.count))", log: log) {
+                try await RemoteTransport.download(connection: connection, remotePath: connection.remoteRoot,
+                                                   local: folder, excludes: [], files: present, log: log)
+            }
+        }
+        let started = ContinuousClock.now
         var hashes: [String: String] = [:]
         for path in present { hashes[path] = try copyFile(from: folder, relative: path, to: nil) }
-        let finalPresence = try await presence(connection: connection, paths: paths)
+        log("Тайминг · Сверка содержимого скачанных файлов: " + elapsed(since: started))
+        let finalPresence = try await measured("Проверка путей после скачивания", log: log) {
+            try await presence(connection: connection, paths: paths)
+        }
         guard present == finalPresence else { throw Failure("Состав файлов на сервере изменился во время скачивания.") }
         return hashes
+    }
+
+    private static func verifyFiles(connection: SSHConnection, paths: [String], fallback: URL,
+                                    log: @escaping @Sendable (String) -> Void) async throws -> [String: String] {
+        let output = try await measured("Контрольные суммы на сервере", log: log) {
+            var script = rootCommand(connection)
+            script += """
+            if command -v sha256sum >/dev/null 2>&1; then
+                hash_file() { sha256sum; }
+            elif command -v shasum >/dev/null 2>&1; then
+                hash_file() { shasum -a 256; }
+            else
+                printf '%s\\n' 'POUR_NO_SHA256'
+                exit 0
+            fi
+
+            """
+            for (index, path) in paths.enumerated() {
+                try Task.checkCancellation()
+                script += try inspect(path)
+                let name = q("./" + path)
+                script += """
+                if [ -f \(name) ]; then
+                    result=$(hash_file < \(name))
+                    printf '%s\\n' "\(index):F:${result%% *}"
+                elif [ ! -e \(name) ]; then
+                    printf '%s\\n' '\(index):M'
+                else
+                    exit 43
+                fi
+
+                """
+            }
+            return try await RemoteTransport.execute(connection: connection, script: script)
+        }
+        if output == "POUR_NO_SHA256\n" {
+            log("На сервере нет утилиты SHA-256. Проверяю через скачивание.")
+            return try await snapshot(connection: connection, paths: paths, into: fallback, log: log)
+        }
+        let lines = output.split(separator: "\n")
+        guard lines.count == paths.count else { throw Failure("Не удалось прочитать контрольные суммы файлов на сервере.") }
+        var hashes: [String: String] = [:]
+        for (index, line) in lines.enumerated() {
+            if line == "\(index):M" { continue }
+            let prefix = "\(index):F:"
+            guard line.hasPrefix(prefix) else { throw Failure("Сервер вернул неожиданный ответ при проверке файлов.") }
+            let hash = line.dropFirst(prefix.count)
+            guard hash.utf8.count == 64, hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                throw Failure("Сервер вернул неверную контрольную сумму файла.")
+            }
+            hashes[paths[index]] = String(hash)
+        }
+        return hashes
+    }
+
+    private static func measured<T>(_ label: String, log: @Sendable (String) -> Void,
+                                    operation: () async throws -> T) async rethrows -> T {
+        let started = ContinuousClock.now
+        defer { log("Тайминг · " + label + ": " + elapsed(since: started)) }
+        return try await operation()
+    }
+
+    static func elapsed(since started: ContinuousClock.Instant) -> String {
+        let duration = started.duration(to: .now).components
+        let seconds = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
+        return String(format: "%.2f с", seconds)
     }
 
     private static func presence(connection: SSHConnection, paths: [String]) async throws -> [String] {
@@ -483,7 +567,10 @@ nonisolated enum DeploymentService {
             script += try inspect(path)
             script += "if [ -f \(q("./" + path)) ]; then rm -f \(q("./" + path)); elif [ -e \(q("./" + path)) ]; then exit 43; fi\n"
         }
-        _ = try await RemoteTransport.execute(connection: connection, script: script)
+        let command = script
+        _ = try await measured("Удаление файлов на сервере", log: log) {
+            try await RemoteTransport.execute(connection: connection, script: command)
+        }
         log("Адресные удаления завершены: \(paths.count).")
     }
 

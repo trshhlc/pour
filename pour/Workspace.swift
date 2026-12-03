@@ -305,7 +305,7 @@ final class Workspace {
         perform("Скачивание проекта") { log in
             let config = try ProjectConfiguration.read(in: folder)
             let connection = try config.connection()
-            try await self.verifyHost(connection)
+            try await self.verifyHost(connection, log: log)
             let staging = folder.appendingPathComponent(".pour-download-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: staging) }
@@ -345,8 +345,10 @@ final class Workspace {
         perform("Деплой") { log in
             let connection = try ProjectConfiguration.read(in: project.url).connection()
             try self.prepareHistory(taskURL: directory, projectURL: project.url, connection: connection)
-            try await self.verifyHost(connection)
-            _ = try await DeploymentService.deploy(taskURL: directory, projectURL: project.url, connection: connection, log: log)
+            try await self.verifyHost(connection, log: log, scanKnown: false)
+            try await RemoteTransport.withSharedConnection(connection, log: log) {
+                _ = try await DeploymentService.deploy(taskURL: directory, projectURL: project.url, connection: connection, log: log)
+            }
             log("Деплой завершён. Проверь работу изменённой функции на сайте.")
         }
     }
@@ -369,10 +371,13 @@ final class Workspace {
             button: "Восстановить") else { return }
         perform("Восстановление") { log in
             try self.checkConfirmedConnection(connection, project: project.url)
-            try await self.verifyHost(connection)
+            try await self.verifyHost(connection, log: log, scanKnown: false)
             try self.checkConfirmedConnection(connection, project: project.url)
-            _ = try await DeploymentService.restore(taskURL: directory, projectURL: project.url, connection: connection,
-                                                    expectedRecordID: target.deploymentID, log: log)
+            try await RemoteTransport.withSharedConnection(connection, log: log) {
+                try await self.checkConfirmedConnection(connection, project: project.url)
+                _ = try await DeploymentService.restore(taskURL: directory, projectURL: project.url, connection: connection,
+                                                        expectedRecordID: target.deploymentID, log: log)
+            }
             log("Предыдущие версии файлов восстановлены.")
         }
     }
@@ -426,6 +431,7 @@ final class Workspace {
         error = nil
         appendLog(title + " · " + PourDate.full(Date()))
         operationTask = Task {
+            let started = ContinuousClock.now
             let (stream, continuation) = AsyncStream<String>.makeStream()
             let reader = Task { @MainActor in
                 for await line in stream { self.appendLog(line) }
@@ -436,6 +442,7 @@ final class Workspace {
             } catch {
                 failure = error
             }
+            let elapsed = DeploymentService.elapsed(since: started)
             continuation.finish()
             await reader.value
             if let failure {
@@ -451,6 +458,7 @@ final class Workspace {
                 operationState = .succeeded
             }
             appendLog(operationState.title)
+            appendLog("Тайминг · Вся операция: " + elapsed)
             isBusy = false
             operationTask = nil
             let operationError = self.error
@@ -469,13 +477,20 @@ final class Workspace {
             operationLog = combined
         }
         if let stage = normalized.components(separatedBy: .newlines).last(where: {
-            $0.count < 180 && !$0.contains("/") && $0.range(of: "^[А-ЯЁ]", options: .regularExpression) != nil
+            $0.count < 180 && !$0.hasPrefix("Тайминг · ") && !$0.contains("/")
+                && $0.range(of: "^[А-ЯЁ]", options: .regularExpression) != nil
         }) { operationMessage = stage }
         logReview.updateLog(operationLog, title: operationTitle)
     }
 
-    private func verifyHost(_ connection: SSHConnection) async throws {
-        let identity = try await RemoteTransport.hostKeys(connection)
+    private func verifyHost(_ connection: SSHConnection, log: RemoteTransport.Logger? = nil, scanKnown: Bool = true) async throws {
+        let identity: HostIdentity
+        do {
+            log?("Проверяю ключ SSH-сервера.")
+            let started = ContinuousClock.now
+            defer { log?("Тайминг · Проверка ключа SSH: " + DeploymentService.elapsed(since: started)) }
+            identity = try await RemoteTransport.hostKeys(connection, scanKnown: scanKnown)
+        }
         guard !identity.known else { return }
         guard confirm("Первое подключение к серверу",
             detail: connection.host + "\nОтпечаток ключа:\n" + identity.fingerprint + "\nСверь его с данными хостинга.",
