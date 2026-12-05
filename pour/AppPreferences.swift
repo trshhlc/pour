@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import AppKit
 import Observation
 
@@ -71,8 +72,28 @@ final class AppPreferences {
         didSet { defaults.set(fileManager.rawValue, forKey: Self.fileManagerKey) }
     }
 
+    var editorID: String {
+        didSet { defaults.set(editorID, forKey: "Pour.Preferences.Editor") }
+    }
+
+    var editorURL: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: editorID)
+    }
+
+    @discardableResult
+    func chooseEditor() -> Bool {
+        let panel = NSOpenPanel()
+        panel.title = "Выбери редактор кода"
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.allowedContentTypes = [.application]
+        guard panel.runModal() == .OK, let url = panel.url, let id = Bundle(url: url)?.bundleIdentifier else { return false }
+        editorID = id
+        return true
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        editorID = defaults.string(forKey: "Pour.Preferences.Editor") ?? "com.microsoft.VSCode"
         terminal = TerminalApplication(rawValue: defaults.string(forKey: Self.terminalKey) ?? "") ?? .automatic
         fileManager = FileManagerApplication(rawValue: defaults.string(forKey: Self.fileManagerKey) ?? "") ?? .automatic
     }

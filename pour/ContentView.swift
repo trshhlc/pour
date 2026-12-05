@@ -24,7 +24,7 @@ struct ContentView: View {
                 welcome
                     .transition(.opacity)
             } else {
-                if workspace.canGoBack || workspace.formKind != nil {
+                if showsBack {
                     HStack {
                         Button { workspace.goBack() } label: {
                             HStack(spacing: 7) {
@@ -45,7 +45,7 @@ struct ContentView: View {
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
-                        .padding(.top, workspace.canGoBack || workspace.formKind != nil ? 0 : 12)
+                        .padding(.top, showsBack ? 0 : 12)
                         .padding(.bottom, 9)
                         .contentTransition(.opacity)
                         .transition(.opacity)
@@ -53,6 +53,7 @@ struct ContentView: View {
                 ZStack(alignment: .topLeading) {
                     pageContent
                         .id(contentIdentity)
+                        .allowsWindowActivationEvents()
                         .transition(.opacity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,7 +70,7 @@ struct ContentView: View {
         .buttonStyle(PourButtonStyle(.plain))
         .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: workspace.root)
         .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: workspace.error)
-        .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: workspace.canGoBack || workspace.formKind != nil)
+        .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: showsBack)
         .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: workspace.page?.project?.url)
         .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: workspace.isBusy || !workspace.operationLog.isEmpty)
         .font(PourStyle.font)
@@ -77,6 +78,10 @@ struct ContentView: View {
         .tint(PourStyle.accent)
         .preferredColorScheme(.dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var showsBack: Bool {
+        workspace.canGoBack || workspace.formKind != nil || workspace.browsingSnapshot
     }
 
     private var contentIdentity: String {
@@ -93,7 +98,15 @@ struct ContentView: View {
             FolderFormView(kind: kind, workspace: workspace)
         } else if let page = workspace.page {
             if let task = page.task {
-                TaskCard(task: task, project: page.project, workspace: workspace)
+                if workspace.browsingSnapshot, let project = page.project {
+                    SnapshotBrowser(root: project.url.appendingPathComponent("project"),
+                                    changed: Set(task.files.map(\.path))) { path in
+                        workspace.browsingSnapshot = false
+                        workspace.editFile(path)
+                    }
+                } else {
+                    TaskCard(task: task, project: page.project, workspace: workspace)
+                }
             } else {
                 folders(page)
             }

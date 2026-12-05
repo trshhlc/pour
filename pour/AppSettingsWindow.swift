@@ -6,7 +6,7 @@ final class AppSettingsWindow {
     private let window: NSWindow
 
     init(preferences: AppPreferences) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 340),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 415),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Настройки Pour"
         window.isReleasedWhenClosed = false
@@ -46,6 +46,13 @@ private struct AppSettingsView: View {
                 Text("Сейчас: \(preferences.fileManagerName). Автоматически — ForkLift, если установлен, иначе Finder.")
                     .foregroundStyle(PourStyle.secondary)
             }
+            Section {
+                LabeledContent("Редактор кода") {
+                    Button(preferences.editorURL?.deletingPathExtension().lastPathComponent ?? "Выбрать…") {
+                        preferences.chooseEditor()
+                    }
+                }
+            }
             Text("Выбор сохраняется сразу и действует для всех проектов. Данные SSH меняются в настройках самого проекта.")
                 .foregroundStyle(PourStyle.secondary)
         }
@@ -53,6 +60,6 @@ private struct AppSettingsView: View {
         .font(PourStyle.font)
         .tint(PourStyle.secondary)
         .preferredColorScheme(.dark)
-        .frame(width: 440, height: 340)
+        .frame(width: 440, height: 415)
     }
 }

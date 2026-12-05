@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class TaskChangeObserver {
     private var stream: FSEventStreamRef?
+    var isWatching: Bool { stream != nil }
     private var path: String?
     private var generation = UUID()
     private var pending: Task<Void, Never>?

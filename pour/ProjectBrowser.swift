@@ -21,7 +21,7 @@ nonisolated struct BrowserProject: Sendable {
 }
 
 nonisolated struct BrowserTask: Sendable {
-    struct FileEntry: Identifiable, Decodable, Sendable {
+    struct FileEntry: Identifiable, Decodable, Sendable, Equatable {
         let path: String
         let operation: String
         var id: String { path }
@@ -29,10 +29,11 @@ nonisolated struct BrowserTask: Sendable {
 
     let summary: String
     let status: String
-    let files: [FileEntry]
+    var files: [FileEntry]
     let testing: [String]
-    let issues: [String]
+    var issues: [String]
     let legacy: Bool
+    var unchanged = Set<String>()
     let readme: String?
 }
 
@@ -88,21 +89,33 @@ nonisolated enum ProjectBrowser {
             }
         }
 
-        let children = try fm.contentsOfDirectory(at: current, includingPropertiesForKeys: nil,
+        var children = try fm.contentsOfDirectory(at: current, includingPropertiesForKeys: nil,
                                                    options: [.skipsHiddenFiles])
+        if project?.url.path == current.path {
+            let tasks = current.appendingPathComponent("tasks", isDirectory: true)
+            children.removeAll { ["project", "tasks"].contains($0.lastPathComponent) }
+            if try bundleFileType(under: current, components: ["tasks"]) == .typeDirectory {
+                children += try fm.contentsOfDirectory(at: tasks, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            }
+        }
         let folders = children.compactMap { url -> BrowserFolder? in
             guard (try? itemType(url)) == .typeDirectory else { return nil }
             return BrowserFolder(url: url, kind: kind(of: url))
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
         let manifest = current.appendingPathComponent("manifest.json")
-        let task: BrowserTask?
+        var task: BrowserTask?
         if exists(manifest) {
             task = readManifest(in: current)
         } else if isLegacy(current) {
             task = readLegacy(in: current)
         } else {
             task = nil
+        }
+        if var package = task {
+            do { try ManualEdit.excludeUnchanged(from: &package, in: current) }
+            catch { package.issues.append(error.localizedDescription) }
+            task = package
         }
         return BrowserPage(folders: folders, project: project, task: task, issues: issues)
     }
@@ -222,7 +235,7 @@ nonisolated enum ProjectBrowser {
         return result
     }
 
-    private static func relativeComponents(_ path: String) throws -> [String] {
+    static func relativeComponents(_ path: String) throws -> [String] {
         let parts = path.components(separatedBy: "/")
         guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
               !path.hasPrefix("~"), !path.contains("\\"), path.rangeOfCharacter(from: .controlCharacters) == nil else {
@@ -231,7 +244,7 @@ nonisolated enum ProjectBrowser {
         return parts
     }
 
-    private static func bundleFileType(under base: URL, components: [String]) throws -> FileAttributeType? {
+    static func bundleFileType(under base: URL, components: [String]) throws -> FileAttributeType? {
         var url = base
         for (index, name) in components.enumerated() {
             url.appendPathComponent(name)
@@ -246,7 +259,7 @@ nonisolated enum ProjectBrowser {
         return nil
     }
 
-    private static func requireRegular(under directory: URL, components: [String]) throws {
+    static func requireRegular(under directory: URL, components: [String]) throws {
         guard try bundleFileType(under: directory, components: components) == .typeRegular else {
             throw Problem("Проверьте \(components.joined(separator: "/")) — требуется обычный файл.")
         }
@@ -257,7 +270,7 @@ nonisolated enum ProjectBrowser {
         return try JSONDecoder().decode(T.self, from: bytes)
     }
 
-    private static func readSmallFile(_ url: URL) throws -> Data {
+    static func readSmallFile(_ url: URL) throws -> Data {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw Problem("Не удалось открыть файл: \(String(cString: strerror(errno))).") }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

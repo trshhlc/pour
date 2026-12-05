@@ -18,6 +18,7 @@ nonisolated struct DeploymentRecord: Codable, Sendable, Identifiable {
     var taskRelativePath: String? = nil
     var summary: String? = nil
     var previousDeploymentID: String? = nil
+    var backupRemovedAt: Date? = nil
     let createdAt: Date
     var state: String
     var mutationsStarted = false
@@ -35,6 +36,7 @@ nonisolated struct DeploymentHistoryEntry: Identifiable, Sendable {
     let state: String
     let fileCount: Int
     let hasBackup: Bool
+    let backupRemovedAt: Date?
     let isNextRestore: Bool
     let error: String?
 }
@@ -53,6 +55,10 @@ nonisolated struct DeploymentHistory: Sendable {
     let backupCount: Int
     let availableRestoreCount: Int
     let nextRestore: DeploymentRestoreTarget?
+
+    var usedBackupIDs: Set<String> {
+        Set(entries.filter { $0.state == "restored" && $0.hasBackup }.map(\.id))
+    }
 }
 
 nonisolated enum TaskDeploymentState: String, Sendable, Equatable {
@@ -89,7 +95,7 @@ nonisolated struct LegacyHistorySelectionRequired: LocalizedError, Sendable {
 nonisolated enum DeploymentService {
     private static var fm: FileManager { .default }
 
-    static func deploy(taskURL: URL, projectURL: URL, connection: SSHConnection,
+    static func deploy(taskURL: URL, projectURL: URL, connection: SSHConnection, confirmedFiles: [BrowserTask.FileEntry],
                        log: @escaping @Sendable (String) -> Void) async throws -> DeploymentRecord {
         _ = try connection.validated()
         let projectLock = try acquireProjectLock(projectURL)
@@ -100,6 +106,9 @@ nonisolated enum DeploymentService {
         guard let task = page.task, task.issues.isEmpty,
               task.legacy || task.status == "ready", !task.files.isEmpty else {
             throw Failure("Комплект ещё не готов к установке. Проверь описание и файлы.")
+        }
+        guard task.files.sorted(by: { $0.path < $1.path }) == confirmedFiles.sorted(by: { $0.path < $1.path }) else {
+            throw Failure("Список файлов изменился. Проверь комплект и подтверди деплой ещё раз.")
         }
         let paths = task.files.map(\.path)
         try validatePaths(paths)
@@ -271,7 +280,8 @@ nonisolated enum DeploymentService {
                                           summary: savedSummary.flatMap { $0.isEmpty ? nil : $0 } ?? taskURL.lastPathComponent,
                                           createdAt: record.createdAt, finishedAt: record.finishedAt,
                                           state: record.state, fileCount: record.files.count,
-                                          hasBackup: record.mutationsStarted,
+                                          hasBackup: record.mutationsStarted && record.backupRemovedAt == nil,
+                                          backupRemovedAt: record.backupRemovedAt,
                                           isNextRestore: record.id == next?.id, error: record.error)
         }
         var nextRestore: DeploymentRestoreTarget?
@@ -285,6 +295,44 @@ nonisolated enum DeploymentService {
                                  backupCount: entries.filter(\.hasBackup).count,
                                  availableRestoreCount: matching.filter(restorable).count,
                                  nextRestore: nextRestore)
+    }
+
+    static func removeUsedBackups(taskURL: URL, projectURL: URL, connection: SSHConnection,
+                                  confirmedIDs: Set<String>) throws -> Int {
+        _ = try connection.validated()
+        let projectLock = try acquireProjectLock(projectURL)
+        defer { releaseLock(projectLock) }
+        let lock = try acquireLock(connection)
+        defer { releaseLock(lock) }
+
+        let history = try readOnlyRecords(taskURL: taskURL, projectURL: projectURL, connection: connection)
+        var removed = 0
+        for var record in history where confirmedIDs.contains(record.id) && record.state == "restored"
+            && record.mutationsStarted && record.backupRemovedAt == nil {
+            try Task.checkCancellation()
+            let directory = try recordDirectory(record.id)
+            let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                throw Failure("Не удалось открыть папку использованной копии.")
+            }
+            let contents = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for item in contents where isBackupArtifact(item.lastPathComponent) {
+                try fm.removeItem(at: item)
+            }
+            // Write the marker only after deletion so an interrupted cleanup can be retried.
+            record.backupRemovedAt = Date()
+            try save(record)
+            removed += 1
+        }
+        return removed
+    }
+
+    private static func isBackupArtifact(_ name: String) -> Bool {
+        if ["backup", "patch", "recheck", "verification"].contains(name) { return true }
+        for prefix in ["restore-check-", "restore-verification-"] where name.hasPrefix(prefix) {
+            return UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+        }
+        return false
     }
 
     static func taskStatus(taskURL: URL, projectURL: URL, connection: SSHConnection) throws -> TaskDeploymentStatus {
@@ -330,7 +378,7 @@ nonisolated enum DeploymentService {
         let actual: Set<String>
         do {
             let audit = try payloadFiles(in: taskURL.appendingPathComponent(task.legacy ? "deploy" : "patch"), expected: expected)
-            actual = audit.paths
+            actual = audit.paths.subtracting(task.unchanged)
             issues.append(contentsOf: audit.issues)
         } catch {
             if error is CancellationError { throw error }

@@ -7,6 +7,7 @@ final class Workspace {
     private(set) var directory: URL?
     private(set) var page: BrowserPage?
     private(set) var isLoading = false
+    var browsingSnapshot = false
     var formKind: NewFolderKind?
     var error: String?
     private(set) var isBusy = false
@@ -42,6 +43,31 @@ final class Workspace {
     func showHistory() {
         guard page?.task != nil else { return }
         historyWindow.show()
+    }
+
+    func removeUsedBackups() {
+        guard !isBusy, !isLoading, !isLoadingHistory, let directory, let project = page?.project,
+              page?.task != nil, let ids = deploymentHistory?.usedBackupIDs, !ids.isEmpty else { return }
+        let connection: SSHConnection
+        do {
+            connection = try ProjectConfiguration.read(in: project.url).connection()
+        } catch { self.error = error.localizedDescription; return }
+        guard confirm("Очистить использованные копии?",
+                      detail: "Проект «\(project.name)».\nЛокальных копий к удалению: \(ids.count). Записи в истории и копии для доступных откатов сохранятся.",
+                      button: "Очистить копии") else { return }
+        perform("Очистка копий") { log in
+            let cleanup = Task.detached(priority: .utility) {
+                guard try ProjectConfiguration.read(in: project.url).connection() == connection else {
+                    throw FormError("Данные проекта изменились. Открой историю и подтверди очистку ещё раз.")
+                }
+                return try DeploymentService.removeUsedBackups(taskURL: directory, projectURL: project.url,
+                                                               connection: connection, confirmedIDs: ids)
+            }
+            let count = try await withTaskCancellationHandler {
+                try await cleanup.value
+            } onCancel: { cleanup.cancel() }
+            log("Очищено использованных копий: \(count).")
+        }
     }
 
     func linkLegacyHistory() {
@@ -107,6 +133,7 @@ final class Workspace {
         guard let root else { return }
         formKind = nil
         error = nil
+        browsingSnapshot = false
         directory = folder
         directoryBookmark = try? folder.bookmarkData(options: .minimalBookmark)
         projectBookmark = nil
@@ -140,7 +167,7 @@ final class Workspace {
         guard !isBusy, let current = directory else { return }
         if let relocated = relocatedDirectory(), current.path != relocated.path {
             refresh()
-        } else if let page, page.task != nil || page.folders.contains(where: { $0.kind == .task }) {
+        } else if !taskChanges.isWatching {
             refresh()
         }
     }
@@ -252,17 +279,32 @@ final class Workspace {
 
     func goBack() {
         if formKind != nil { formKind = nil; editingProject = nil; error = nil; return }
+        if browsingSnapshot { browsingSnapshot = false; return }
         guard canGoBack, let directory else { return }
-        open(directory.deletingLastPathComponent())
+        let parent = directory.deletingLastPathComponent()
+        if let project = page?.project, parent.path == project.url.appendingPathComponent("tasks").path,
+           parent.path != root?.path {
+            open(project.url)
+        } else { open(parent) }
     }
 
     func create(_ form: NewFolderForm) {
         guard let directory, let root, !isBusy else { return }
         do {
-            let created = try form.create(in: directory, workspace: root)
+            var parent = directory
+            if form.kind == .task, directory.path == page?.project?.url.path {
+                parent = directory.appendingPathComponent("tasks", isDirectory: true)
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
+            let created = try form.create(in: parent, workspace: root)
             editingProject = nil
-            open(created)
-            if form.kind == .project { downloadProject(at: created) }
+            if form.kind == .project {
+                open(created)
+                downloadProject(at: created)
+            } else {
+                formKind = nil
+                refresh()
+            }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -347,7 +389,7 @@ final class Workspace {
             try self.prepareHistory(taskURL: directory, projectURL: project.url, connection: connection)
             try await self.verifyHost(connection, log: log, scanKnown: false)
             try await RemoteTransport.withSharedConnection(connection, log: log) {
-                _ = try await DeploymentService.deploy(taskURL: directory, projectURL: project.url, connection: connection, log: log)
+                _ = try await DeploymentService.deploy(taskURL: directory, projectURL: project.url, connection: connection, confirmedFiles: task.files, log: log)
             }
             log("Деплой завершён. Проверь работу изменённой функции на сайте.")
         }
@@ -554,10 +596,30 @@ final class Workspace {
         }
     }
 
+    func editFile(_ path: String) {
+        guard !isBusy, let directory, let project = page?.project else { return }
+        if preferences.editorURL == nil && !preferences.chooseEditor() { return }
+        guard let editor = preferences.editorURL else { error = "Редактор недоступен."; return }
+        do {
+            let file = try ManualEdit.prepare(path: path, project: project.url, task: directory)
+            Task {
+                do { _ = try await NSWorkspace.shared.open([file], withApplicationAt: editor, configuration: .init()) }
+                catch { self.error = error.localizedDescription }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func markReady(testing: String) {
+        guard let directory, !isBusy else { return }
+        do { try ManualEdit.markReady(in: directory, testing: testing); refresh() }
+        catch { self.error = error.localizedDescription }
+    }
+
     func showDifference(_ path: String, operation: String) {
         guard let directory else { return }
+        let legacy = page?.task?.legacy == true
         showReview(title: path, directory: directory, isDiff: true) {
-            try LocalReview.difference(directory: directory, relativePath: path, operation: operation)
+            try LocalReview.difference(directory: directory, relativePath: path, operation: operation, legacy: legacy)
         }
     }
 

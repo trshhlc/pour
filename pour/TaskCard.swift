@@ -6,6 +6,8 @@ struct TaskCard: View {
     let workspace: Workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var testing = ""
+
     var body: some View {
         let messages = issues
         let isDeployed = workspace.taskStatus?.state == .deployed
@@ -22,6 +24,18 @@ struct TaskCard: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
+                    if project != nil {
+                        Button("Ручная правка") { workspace.browsingSnapshot = true }
+                            .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
+                            .disabled(workspace.isBusy)
+                    }
+                    if task.status == "draft" && !task.files.isEmpty {
+                        TextField("Как проверить на сайте?", text: $testing)
+                            .textFieldStyle(.roundedBorder)
+                            .onAppear { testing = task.testing.joined(separator: "\n") }
+                        Button("Готово к деплою") { workspace.markReady(testing: testing) }
+                            .disabled(workspace.isBusy || !task.issues.isEmpty || testing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                     if showsDeploy {
                         Button { workspace.deploy() } label: {
                             Text("Деплой").frame(maxWidth: .infinity)
@@ -42,7 +56,8 @@ struct TaskCard: View {
                         if workspace.isLoadingHistory {
                             Text("Читаю историю…").foregroundStyle(PourStyle.secondary)
                         } else if let history = workspace.deploymentHistory {
-                            Text("Копий: \(history.backupCount) · Шагов: \(history.availableRestoreCount)")
+                            Text(history.availableRestoreCount == 1
+                                 ? "Доступен 1 откат" : "Доступно откатов: \(history.availableRestoreCount)")
                                 .foregroundStyle(PourStyle.secondary)
                             if let next = history.nextRestore {
                                 Text("Откат на один шаг: до деплоя " + PourDate.compact(next.createdAt))
@@ -101,7 +116,8 @@ struct TaskCard: View {
                         }
                     }
                     .foregroundStyle(PourStyle.secondary)
-                } else if !task.files.isEmpty {
+                }
+                if !task.files.isEmpty {
                     Divider()
                     Text("Изменения · \(task.files.count)").fontWeight(.semibold)
                     HStack(spacing: 12) {
@@ -109,26 +125,35 @@ struct TaskCard: View {
                         changeCount("modify", symbol: "pencil", color: PourStyle.task)
                         changeCount("delete", symbol: "minus", color: .orange)
                     }
-                    ForEach(Array(task.files.enumerated()), id: \.offset) { _, file in
-                        Button { workspace.showDifference(file.path, operation: file.operation) } label: {
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: file.operation == "create" ? "plus" : file.operation == "delete" ? "minus" : "pencil")
-                                    .foregroundStyle(file.operation == "create" ? PourStyle.deploy : file.operation == "delete" ? .orange : PourStyle.task)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text((file.path as NSString).lastPathComponent).lineLimit(2)
-                                    let parent = (file.path as NSString).deletingLastPathComponent
-                                    if !parent.isEmpty {
-                                        Text(parent).foregroundStyle(PourStyle.secondary)
-                                            .lineLimit(1).truncationMode(.middle)
-                                    }
-                                }.frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(task.files) { file in
+                        HStack(spacing: 2) {
+                            Button { workspace.showDifference(file.path, operation: file.operation) } label: {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: file.operation == "create" ? "plus" : file.operation == "delete" ? "minus" : "pencil")
+                                        .foregroundStyle(file.operation == "create" ? PourStyle.deploy : file.operation == "delete" ? .orange : PourStyle.task)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text((file.path as NSString).lastPathComponent).lineLimit(2)
+                                        let parent = (file.path as NSString).deletingLastPathComponent
+                                        if !parent.isEmpty {
+                                            Text(parent).foregroundStyle(PourStyle.secondary)
+                                                .lineLimit(1).truncationMode(.middle)
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(PourButtonStyle(.row))
+                            .help("Сравнить исходную и подготовленную версии")
+                            if file.operation != "delete" {
+                                Button { workspace.editFile(file.path) } label: { Image(systemName: "pencil") }
+                                    .buttonStyle(PourButtonStyle(.icon))
+                                    .help("Редактировать рабочую копию")
+                                    .accessibilityLabel("Редактировать " + file.path)
+                                    .disabled(workspace.isBusy)
                             }
                         }
-                        .buttonStyle(PourButtonStyle(.row))
-                        .help("Сравнить исходную и подготовленную версии")
                     }
                 } else if task.status == "draft" {
-                    Text("Добавь файлы в patch и опиши изменения в manifest.json.")
+                    Text("Выбери файл через «Ручная правка».")
                         .foregroundStyle(PourStyle.secondary)
                 }
 

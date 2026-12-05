@@ -39,6 +39,11 @@ private struct DeploymentHistoryView: View {
                         Label("Копий: \(history.backupCount)", systemImage: "archivebox")
                         Label("Шагов отката: \(history.availableRestoreCount)", systemImage: "arrow.uturn.backward")
                     }
+                    if !history.usedBackupIDs.isEmpty {
+                        Button("Очистить использованные копии…") { workspace.removeUsedBackups() }
+                            .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
+                            .disabled(workspace.isBusy || workspace.isLoading)
+                    }
                     Text("Копии создаются перед каждым деплоем. Восстановление отменяет один шаг и затрагивает только его файлы.")
                         .foregroundStyle(PourStyle.secondary)
                     if let next = history.nextRestore {
@@ -73,7 +78,6 @@ private struct DeploymentHistoryView: View {
                     }
                     if !history.entries.isEmpty {
                         Text("Деплои · сначала новые").fontWeight(.semibold)
-                        Text("Отменённые деплои и их копии остаются в списке.").foregroundStyle(PourStyle.secondary)
                         ForEach(history.entries) { entry in
                             historyRow(entry)
                         }
@@ -99,7 +103,11 @@ private struct DeploymentHistoryView: View {
             Text(entry.summary)
             HStack(spacing: 12) {
                 Text("Файлов: \(entry.fileCount)")
-                Text(entry.hasBackup ? "Копия сохранена" : "Установка не началась")
+                if entry.backupRemovedAt != nil {
+                    Text("Копия очищена")
+                } else {
+                    Text(entry.hasBackup ? "Копия сохранена" : "Установка не началась")
+                }
             }.foregroundStyle(PourStyle.secondary)
             if entry.isNextRestore {
                 Text("Этот деплой отменит ближайшее восстановление.").foregroundStyle(PourStyle.task)

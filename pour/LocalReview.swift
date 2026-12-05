@@ -3,9 +3,9 @@ import Foundation
 
 // Compare local files only. Diff receives temporary copies so it doesn't need access to the selected workspace.
 nonisolated enum LocalReview {
-    static func difference(directory: URL, relativePath: String, operation: String) throws -> String {
-        let before = operation == "create" ? Data() : try read(directory, "source/" + relativePath)
-        let after = operation == "delete" ? Data() : try read(directory, "patch/" + relativePath)
+    static func difference(directory: URL, relativePath: String, operation: String, legacy: Bool = false) throws -> String {
+        let before = operation == "create" ? Data() : try read(directory, (legacy ? "rollback/" : "source/") + relativePath)
+        let after = operation == "delete" ? Data() : try read(directory, (legacy ? "deploy/" : "patch/") + relativePath)
         guard before != after else { return "Исходная и подготовленная версии совпадают." }
         guard !before.contains(0), !after.contains(0),
               String(data: before, encoding: .utf8) != nil, String(data: after, encoding: .utf8) != nil else {
@@ -21,7 +21,7 @@ nonisolated enum LocalReview {
         try after.write(to: new)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/diff")
-        process.arguments = ["-u", "-L", "source/" + relativePath, "-L", "patch/" + relativePath, old.path, new.path]
+        process.arguments = ["-u", "-L", (legacy ? "rollback/" : "source/") + relativePath, "-L", (legacy ? "deploy/" : "patch/") + relativePath, old.path, new.path]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
