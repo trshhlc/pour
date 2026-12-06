@@ -665,7 +665,11 @@ final class Workspace {
             var changes = try await withTaskCancellationHandler { try await prepare.value } onCancel: { prepare.cancel() }
             for index in changes.indices where changes[index].conflict {
                 try Task.checkCancellation()
-                try self.resolveSourceConflict(changes[index])
+                let change = changes[index]
+                let content = try String(contentsOf: change.merged, encoding: .utf8)
+                let resolved = try await MergeWindow(path: change.path, content: content).resolve()
+                try Task.checkCancellation()
+                try Data(resolved.utf8).write(to: change.merged, options: .atomic)
                 changes[index].conflict = false
             }
             try Task.checkCancellation()
@@ -680,46 +684,6 @@ final class Workspace {
             try await withTaskCancellationHandler { try await apply.value } onCancel: { apply.cancel() }
             log(changes.isEmpty ? "Исходники задачи уже актуальны." : "Обновлено файлов: \(changes.count). Проверь diff перед деплоем.")
         }
-    }
-
-    private func resolveSourceConflict(_ change: SourceRefresh.Change) throws {
-        let text = NSTextView()
-        text.isRichText = false
-        text.isAutomaticQuoteSubstitutionEnabled = false
-        text.isAutomaticDashSubstitutionEnabled = false
-        text.isAutomaticTextReplacementEnabled = false
-        text.isAutomaticSpellingCorrectionEnabled = false
-        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        text.string = try String(contentsOf: change.merged, encoding: .utf8)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        text.frame = scroll.contentView.bounds
-        text.isVerticallyResizable = true
-        text.autoresizingMask = [.width]
-        text.textContainer?.widthTracksTextView = true
-        scroll.documentView = text
-        let marker = (text.string as NSString).range(of: "<<<<<<< POUR_TASK")
-        if marker.location != NSNotFound {
-            text.setSelectedRange(marker)
-            text.scrollRangeToVisible(marker)
-        }
-        let alert = NSAlert()
-        alert.messageText = "Совпали строки в «" + change.path + "»"
-        alert.informativeText = "Оставь итоговый текст и убери метки конфликта. POUR_TASK — твоя правка, POUR_BASE — её исходник, POUR_SERVER — текущий файл сайта."
-        alert.accessoryView = scroll
-        alert.addButton(withTitle: "Применить решение")
-        alert.addButton(withTitle: "Отменить обновление")
-        alert.window.initialFirstResponder = text
-        while alert.runModal() == .alertFirstButtonReturn {
-            let lines = text.string.components(separatedBy: .newlines)
-            if !lines.contains(where: { ["<<<<<<< POUR_TASK", "||||||| POUR_BASE", ">>>>>>> POUR_SERVER", "======="].contains($0) }) {
-                try Data(text.string.utf8).write(to: change.merged, options: .atomic)
-                return
-            }
-            alert.informativeText = "В тексте остались метки конфликта. Удали их и оставь нужные строки."
-        }
-        throw CancellationError()
     }
 
     func markReady(testing: String) {
