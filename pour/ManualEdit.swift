@@ -26,7 +26,7 @@ nonisolated enum ManualEdit {
         task.files.removeAll { excluded.contains($0.path) }
     }
 
-    static func prepare(path: String, project: URL, task: URL) throws -> URL {
+    static func prepare(path: String, project: URL, task: URL, downloadedRoot: URL? = nil) throws -> URL {
         guard let package = try ProjectBrowser.load(root: project, directory: task).task,
               package.status != "invalid" else { throw FormError("Не удалось прочитать задачу.") }
         let parts = try ProjectBrowser.relativeComponents(path)
@@ -38,7 +38,9 @@ nonisolated enum ManualEdit {
         if entry != nil || package.unchanged.contains(path) {
             try ProjectBrowser.requireRegular(under: task, components: [patch] + parts)
         } else {
-            try ProjectBrowser.requireRegular(under: project, components: ["project"] + parts)
+            let base = downloadedRoot ?? project
+            let snapshotParts = downloadedRoot == nil ? ["project"] + parts : parts
+            try ProjectBrowser.requireRegular(under: base, components: snapshotParts)
             let original = task.appendingPathComponent(source + "/" + path)
             for folder in [source, patch] {
                 let type = try ProjectBrowser.bundleFileType(under: task, components: [folder] + parts)
@@ -47,7 +49,7 @@ nonisolated enum ManualEdit {
                                        withIntermediateDirectories: true)
             }
             if !fm.fileExists(atPath: original.path) {
-                try fm.copyItem(at: project.appendingPathComponent("project/" + path), to: original)
+                try fm.copyItem(at: base.appendingPathComponent(snapshotParts.joined(separator: "/")), to: original)
             }
             if !fm.fileExists(atPath: output.path) { try fm.copyItem(at: original, to: output) }
         }

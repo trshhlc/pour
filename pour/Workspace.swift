@@ -395,30 +395,45 @@ final class Workspace {
         }
     }
 
-    func restore() {
+    enum RestoreDestination { case previous, original, after(String) }
+
+    func restore(_ destination: RestoreDestination = .previous) {
         guard canRestore, let project = page?.project, let directory else { return }
         let connection: SSHConnection
-        let target: DeploymentRestoreTarget
+        let ids: [String]
+        let description: String
         do {
             connection = try ProjectConfiguration.read(in: project.url).connection()
             try prepareHistory(taskURL: directory, projectURL: project.url, connection: connection, forRestore: true)
-            guard let next = try DeploymentService.history(taskURL: directory, projectURL: project.url, connection: connection).nextRestore else {
-                throw FormError("Для этой задачи нет доступного шага восстановления.")
+            let history = try DeploymentService.history(taskURL: directory, projectURL: project.url, connection: connection)
+            guard let next = history.nextRestore else { throw FormError("Нет доступных шагов восстановления.") }
+            switch destination {
+            case .previous:
+                ids = [next.deploymentID]
+                description = "Отменить деплой от " + PourDate.full(next.createdAt) + " · " + next.summary
+            case .original:
+                ids = history.activeIDs
+                description = "Вернуть файлы задачи к состоянию до её установок."
+            case .after(let id):
+                guard let index = history.activeIDs.firstIndex(of: id), index > 0,
+                      let entry = history.entries.first(where: { $0.id == id && $0.state == "deployed" }) else {
+                    throw FormError("Выбранный шаг больше недоступен.")
+                }
+                ids = Array(history.activeIDs.prefix(index))
+                description = "Оставить деплой от " + PourDate.full(entry.createdAt) + " · " + entry.summary + " и отменить более новые."
             }
-            target = next
         } catch { self.error = error.localizedDescription; return }
-        let date = PourDate.full(target.createdAt)
-        guard confirm("Отменить один деплой?",
-            detail: "Проект «\(project.name)».\nСервер: \(connection.user)@\(connection.host):\(connection.port)\nКорень: \(connection.remoteRoot)\nДеплой от \(date)\n\(target.summary)\n\n\(target.beforeDescription)\nФайлов: \(target.fileCount). Добавленные этим деплоем файлы будут удалены. Другие шаги автоматически не отменяются.",
-            button: "Восстановить") else { return }
+        guard confirm("Восстановить файлы задачи?",
+                      detail: "Проект «\(project.name)» · \(connection.user)@\(connection.host):\(connection.port)\nКорень: \(connection.remoteRoot)\n\n\(description)\nШагов к отмене: \(ids.count). Файлы, созданные этими установками, будут удалены при их откате.",
+                      button: "Восстановить") else { return }
         perform("Восстановление") { log in
             try self.checkConfirmedConnection(connection, project: project.url)
             try await self.verifyHost(connection, log: log, scanKnown: false)
             try self.checkConfirmedConnection(connection, project: project.url)
             try await RemoteTransport.withSharedConnection(connection, log: log) {
                 try await self.checkConfirmedConnection(connection, project: project.url)
-                _ = try await DeploymentService.restore(taskURL: directory, projectURL: project.url, connection: connection,
-                                                        expectedRecordID: target.deploymentID, log: log)
+                try await DeploymentService.restore(taskURL: directory, projectURL: project.url, connection: connection,
+                                                        confirmedIDs: ids, log: log)
             }
             log("Предыдущие версии файлов восстановлены.")
         }
@@ -596,17 +611,115 @@ final class Workspace {
         }
     }
 
-    func editFile(_ path: String) {
+    func serverItems(in folder: String, project: URL) async throws -> [SnapshotItem] {
+        let connection = try ProjectConfiguration.read(in: project).connection()
+        try await verifyHost(connection, scanKnown: false)
+        try Task.checkCancellation()
+        let script = try DeploymentService.directoryListingScript(connection: connection, folder: folder)
+        let output = try await RemoteTransport.execute(connection: connection, script: script)
+        return try SnapshotItem.serverListing(output, folder: folder)
+    }
+
+    func editFile(_ path: String, download: Bool = false) {
         guard !isBusy, let directory, let project = page?.project else { return }
         if preferences.editorURL == nil && !preferences.chooseEditor() { return }
         guard let editor = preferences.editorURL else { error = "Редактор недоступен."; return }
-        do {
-            let file = try ManualEdit.prepare(path: path, project: project.url, task: directory)
-            Task {
-                do { _ = try await NSWorkspace.shared.open([file], withApplicationAt: editor, configuration: .init()) }
-                catch { self.error = error.localizedDescription }
+        if download {
+            perform("Скачивание файла") { log in
+                let connection = try ProjectConfiguration.read(in: project.url).connection()
+                try await self.verifyHost(connection, log: log, scanKnown: false)
+                let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: staging) }
+                try await DeploymentService.downloadSelected(path, connection: connection, into: staging, log: log)
+                try Task.checkCancellation()
+                try self.checkConfirmedConnection(connection, project: project.url)
+                let file = try ManualEdit.prepare(path: path, project: project.url, task: directory, downloadedRoot: staging)
+                _ = try await NSWorkspace.shared.open([file], withApplicationAt: editor, configuration: .init())
             }
-        } catch { self.error = error.localizedDescription }
+        } else {
+            do {
+                let file = try ManualEdit.prepare(path: path, project: project.url, task: directory)
+                Task {
+                    do { _ = try await NSWorkspace.shared.open([file], withApplicationAt: editor, configuration: .init()) }
+                    catch { self.error = error.localizedDescription }
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func refreshSources() {
+        guard !isBusy, let directory, let project = page?.project, let task = page?.task else { return }
+        let paths = task.files.filter { $0.operation == "modify" }.map(\.path) + task.unchanged.sorted()
+        guard !paths.isEmpty else { return }
+        perform("Обновление исходников задачи") { log in
+            let connection = try ProjectConfiguration.read(in: project.url).connection()
+            try await self.verifyHost(connection, log: log, scanKnown: false)
+            let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: staging) }
+            let hashes = try await DeploymentService.snapshot(connection: connection, paths: paths,
+                                                              into: staging.appendingPathComponent("server"), log: log)
+            let prepare = Task.detached(priority: .userInitiated) {
+                try SourceRefresh.prepare(task: directory, package: task, in: staging, paths: paths, hashes: hashes)
+            }
+            var changes = try await withTaskCancellationHandler { try await prepare.value } onCancel: { prepare.cancel() }
+            for index in changes.indices where changes[index].conflict {
+                try Task.checkCancellation()
+                try self.resolveSourceConflict(changes[index])
+                changes[index].conflict = false
+            }
+            try Task.checkCancellation()
+            guard try ProjectConfiguration.read(in: project.url).connection() == connection,
+                  let fresh = try ProjectBrowser.load(root: project.url, directory: directory).task,
+                  fresh.legacy == task.legacy, fresh.issues.isEmpty,
+                  Set(fresh.files.filter { $0.operation == "modify" }.map(\.path)).union(fresh.unchanged) == Set(paths) else {
+                throw FormError("Состав задачи или подключение изменились. Повтори обновление исходников.")
+            }
+            let confirmed = changes
+            let apply = Task.detached(priority: .userInitiated) { try SourceRefresh.apply(confirmed, log: log) }
+            try await withTaskCancellationHandler { try await apply.value } onCancel: { apply.cancel() }
+            log(changes.isEmpty ? "Исходники задачи уже актуальны." : "Обновлено файлов: \(changes.count). Проверь diff перед деплоем.")
+        }
+    }
+
+    private func resolveSourceConflict(_ change: SourceRefresh.Change) throws {
+        let text = NSTextView()
+        text.isRichText = false
+        text.isAutomaticQuoteSubstitutionEnabled = false
+        text.isAutomaticDashSubstitutionEnabled = false
+        text.isAutomaticTextReplacementEnabled = false
+        text.isAutomaticSpellingCorrectionEnabled = false
+        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.string = try String(contentsOf: change.merged, encoding: .utf8)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        text.frame = scroll.contentView.bounds
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        scroll.documentView = text
+        let marker = (text.string as NSString).range(of: "<<<<<<< POUR_TASK")
+        if marker.location != NSNotFound {
+            text.setSelectedRange(marker)
+            text.scrollRangeToVisible(marker)
+        }
+        let alert = NSAlert()
+        alert.messageText = "Совпали строки в «" + change.path + "»"
+        alert.informativeText = "Оставь итоговый текст и убери метки конфликта. POUR_TASK — твоя правка, POUR_BASE — её исходник, POUR_SERVER — текущий файл сайта."
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Применить решение")
+        alert.addButton(withTitle: "Отменить обновление")
+        alert.window.initialFirstResponder = text
+        while alert.runModal() == .alertFirstButtonReturn {
+            let lines = text.string.components(separatedBy: .newlines)
+            if !lines.contains(where: { ["<<<<<<< POUR_TASK", "||||||| POUR_BASE", ">>>>>>> POUR_SERVER", "======="].contains($0) }) {
+                try Data(text.string.utf8).write(to: change.merged, options: .atomic)
+                return
+            }
+            alert.informativeText = "В тексте остались метки конфликта. Удали их и оставь нужные строки."
+        }
+        throw CancellationError()
     }
 
     func markReady(testing: String) {

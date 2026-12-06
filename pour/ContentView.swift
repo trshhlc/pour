@@ -100,9 +100,11 @@ struct ContentView: View {
             if let task = page.task {
                 if workspace.browsingSnapshot, let project = page.project {
                     SnapshotBrowser(root: project.url.appendingPathComponent("project"),
-                                    changed: Set(task.files.map(\.path))) { path in
+                                    changed: Set(task.files.map(\.path)),
+                                    prepared: task.unchanged.union(task.files.map(\.path)),
+                                    loadServer: { try await workspace.serverItems(in: $0, project: project.url) }) { path, download in
                         workspace.browsingSnapshot = false
-                        workspace.editFile(path)
+                        workspace.editFile(path, download: download)
                     }
                 } else {
                     TaskCard(task: task, project: page.project, workspace: workspace)

@@ -53,7 +53,8 @@ nonisolated struct DeploymentRestoreTarget: Sendable {
 nonisolated struct DeploymentHistory: Sendable {
     let entries: [DeploymentHistoryEntry]
     let backupCount: Int
-    let availableRestoreCount: Int
+    let activeIDs: [String]
+    var availableRestoreCount: Int { activeIDs.count }
     let nextRestore: DeploymentRestoreTarget?
 
     var usedBackupIDs: Set<String> {
@@ -152,7 +153,10 @@ nonisolated enum DeploymentService {
                 let last = previous?.files.first(where: { $0.path == file.path })
                 let matchesPrevious = previous != nil && last != nil && current == last?.afterHash
                 guard current == expected[file.path] || matchesPrevious else {
-                    throw Failure("Файл «\(file.path)» на сервере отличается от исходной версии. Обнови исходники перед установкой.")
+                    let action = file.operation == "modify" && current != nil
+                        ? "Нажми «Обновить исходники» в карточке задачи."
+                        : "Сверь наличие файла на сервере и операцию в комплекте."
+                    throw Failure("Файл «\(file.path)» на сервере отличается от исходной версии. " + action)
                 }
                 if current != nil && file.operation != "delete" {
                     let mode = try fm.attributesOfItem(atPath: backup.appendingPathComponent(file.path).path)[.posixPermissions]
@@ -206,18 +210,28 @@ nonisolated enum DeploymentService {
     }
 
     static func restore(taskURL: URL, projectURL: URL, connection: SSHConnection,
-                        expectedRecordID: String? = nil,
-                        log: @escaping @Sendable (String) -> Void) async throws -> DeploymentRecord {
+                        confirmedIDs: [String],
+                        log: @escaping @Sendable (String) -> Void) async throws {
         _ = try connection.validated()
         let projectLock = try acquireProjectLock(projectURL)
         defer { releaseLock(projectLock) }
         let lock = try acquireLock(connection)
         defer { releaseLock(lock) }
-        guard var record = try records(taskURL: taskURL, projectURL: projectURL, connection: connection, forRestore: true)
-            .first(where: restorable) else { throw Failure("Для этой задачи ещё нет сохранённой установки.") }
-        if let expectedRecordID, expectedRecordID != record.id {
-            throw Failure("История установок изменилась. Обнови её и подтверди актуальную версию для восстановления.")
+        let active = try records(taskURL: taskURL, projectURL: projectURL, connection: connection, forRestore: true).filter(restorable)
+        let plan = active.prefix(confirmedIDs.count)
+        guard !plan.isEmpty, plan.map(\.id) == confirmedIDs else {
+            throw Failure("История установок изменилась. Проверь шаги восстановления ещё раз.")
         }
+        for (index, record) in plan.enumerated() {
+            try Task.checkCancellation()
+            log("Шаг восстановления \(index + 1) из \(plan.count) · " + PourDate.full(record.createdAt))
+            try await restoreRecord(record, connection: connection, log: log)
+        }
+    }
+
+    private static func restoreRecord(_ saved: DeploymentRecord, connection: SSHConnection,
+                                      log: @escaping @Sendable (String) -> Void) async throws {
+        var record = saved
         try validatePaths(record.files.map(\.path))
         let directory = try recordDirectory(record.id)
         let backup = directory.appendingPathComponent("backup", isDirectory: true)
@@ -261,7 +275,6 @@ nonisolated enum DeploymentService {
             record.finishedAt = Date()
             note("Восстановление завершено. Исходные версии проверены.", record: &record, log: log)
             try save(record)
-            return record
         } catch {
             record.state = "restoreFailed"
             record.error = error.localizedDescription
@@ -293,7 +306,7 @@ nonisolated enum DeploymentService {
         }
         return DeploymentHistory(entries: entries,
                                  backupCount: entries.filter(\.hasBackup).count,
-                                 availableRestoreCount: matching.filter(restorable).count,
+                                 activeIDs: matching.filter(restorable).map(\.id),
                                  nextRestore: nextRestore)
     }
 
@@ -502,7 +515,7 @@ nonisolated enum DeploymentService {
         record.mutationsStarted && ["deploying", "deployed", "failed", "restoring", "restoreFailed"].contains(record.state)
     }
 
-    private static func snapshot(connection: SSHConnection, paths: [String], into folder: URL,
+    static func snapshot(connection: SSHConnection, paths: [String], into folder: URL,
                                  log: @escaping @Sendable (String) -> Void) async throws -> [String: String] {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let present = try await measured("Проверка путей перед скачиванием", log: log) {
@@ -622,6 +635,35 @@ nonisolated enum DeploymentService {
         log("Адресные удаления завершены: \(paths.count).")
     }
 
+    static func directoryListingScript(connection: SSHConnection, folder: String) throws -> String {
+        var script = rootCommand(connection)
+        if !folder.isEmpty {
+            script += try inspect(folder)
+            script += "cd " + q("./" + folder) + "\n"
+        }
+        return script + #"""
+        [ -r . ] && [ -x . ] || exit 43
+        for item in ./* ./.[!.]* ./..?*; do
+            [ ! -L "$item" ] || continue
+            if [ -d "$item" ]; then kind=d
+            elif [ -f "$item" ]; then kind=f
+            else continue
+            fi
+            printf '%s%s\0' "$kind" "${item#./}"
+        done
+        """#
+    }
+
+    static func downloadSelected(_ path: String, connection: SSHConnection, into folder: URL,
+                                 log: @escaping @Sendable (String) -> Void) async throws {
+        guard try await presence(connection: connection, paths: [path]) == [path] else {
+            throw Failure("Файл на сервере больше недоступен.")
+        }
+        try await RemoteTransport.download(connection: connection, remotePath: connection.remoteRoot,
+                                           local: folder, files: [path], log: log)
+        try ProjectBrowser.requireRegular(under: folder, components: ProjectBrowser.relativeComponents(path))
+    }
+
     private static func rootCommand(_ connection: SSHConnection) -> String {
         let root = connection.remoteRoot.hasPrefix("/") ? connection.remoteRoot : "./" + connection.remoteRoot
         return "set -eu\ncd \(q(root))\n"
@@ -659,7 +701,7 @@ nonisolated enum DeploymentService {
 
     // Walk with openat + O_NOFOLLOW so a changed link cannot redirect a copy outside its package.
     @discardableResult
-    private static func copyFile(from base: URL, relative path: String, to destination: URL?) throws -> String {
+    static func copyFile(from base: URL, relative path: String, to destination: URL?) throws -> String {
         try validatePaths([path])
         var directoryFD = Darwin.open(base.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directoryFD >= 0 else { throw Failure("Не удалось открыть папку \(base.lastPathComponent).") }

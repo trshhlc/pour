@@ -44,8 +44,13 @@ private struct DeploymentHistoryView: View {
                             .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
                             .disabled(workspace.isBusy || workspace.isLoading)
                     }
-                    Text("Копии создаются перед каждым деплоем. Восстановление отменяет один шаг и затрагивает только его файлы.")
+                    Text("Копии создаются перед каждым деплоем. Можно отменить один деплой, несколько последних или все установки задачи.")
                         .foregroundStyle(PourStyle.secondary)
+                    if !history.activeIDs.isEmpty {
+                        Button("Откатить задачу целиком…") { workspace.restore(.original) }
+                            .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
+                            .disabled(workspace.isBusy || workspace.isLoading)
+                    }
                     if let next = history.nextRestore {
                         VStack(alignment: .leading, spacing: 9) {
                             Label("Следующий откат", systemImage: "arrow.uturn.backward")
@@ -109,6 +114,12 @@ private struct DeploymentHistoryView: View {
                     Text(entry.hasBackup ? "Копия сохранена" : "Установка не началась")
                 }
             }.foregroundStyle(PourStyle.secondary)
+            if entry.state == "deployed", let ids = workspace.deploymentHistory?.activeIDs,
+               ids.first != entry.id, ids.contains(entry.id) {
+                Button("Вернуться к этому шагу…") { workspace.restore(.after(entry.id)) }
+                    .buttonStyle(PourButtonStyle(.outlined(PourStyle.task)))
+                    .disabled(workspace.isBusy || workspace.isLoading)
+            }
             if entry.isNextRestore {
                 Text("Этот деплой отменит ближайшее восстановление.").foregroundStyle(PourStyle.task)
             }

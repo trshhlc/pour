@@ -29,6 +29,12 @@ struct TaskCard: View {
                             .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
                             .disabled(workspace.isBusy)
                     }
+                    if project != nil && (!task.unchanged.isEmpty || task.files.contains(where: { $0.operation == "modify" })) {
+                        Button("Обновить исходники") { workspace.refreshSources() }
+                            .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
+                            .help("Перенести правку задачи на текущую версию файлов сервера")
+                            .disabled(workspace.isBusy || workspace.isLoading || !task.issues.isEmpty)
+                    }
                     if task.status == "draft" && !task.files.isEmpty {
                         TextField("Как проверить на сайте?", text: $testing)
                             .textFieldStyle(.roundedBorder)

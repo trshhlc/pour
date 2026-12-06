@@ -210,7 +210,7 @@ nonisolated enum RemoteTransport {
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pour-files-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: temp) }
             // Preserve file times and permissions while omitting symlinks, devices and ownership.
-            var arguments = ["-crtpz", "--progress", "--stats", "--timeout=120"]
+            var arguments = [files == nil ? "-crtpz" : "-ctpz", "--progress", "--stats", "--timeout=120"]
             guard let wrapper = environment["POUR_SSH_WRAPPER"] else { throw TransportError("Не подготовлен запуск SSH.") }
             arguments += ["-e", "/bin/sh " + shellQuote(wrapper)]
             for exclude in excludes {

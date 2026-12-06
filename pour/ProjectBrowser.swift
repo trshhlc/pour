@@ -5,6 +5,7 @@ nonisolated struct BrowserFolder: Identifiable, Sendable {
     enum Kind: Sendable { case folder, project, task }
     let url: URL
     let kind: Kind
+    var createdAt: Date? = nil
     var id: URL { url }
     var name: String { url.lastPathComponent }
 }
@@ -100,8 +101,15 @@ nonisolated enum ProjectBrowser {
         }
         let folders = children.compactMap { url -> BrowserFolder? in
             guard (try? itemType(url)) == .typeDirectory else { return nil }
-            return BrowserFolder(url: url, kind: kind(of: url))
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let kind = kind(of: url)
+            let created = kind == .task ? (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) : nil
+            return BrowserFolder(url: url, kind: kind, createdAt: created)
+        }.sorted { lhs, rhs in
+            if (lhs.kind == .task) != (rhs.kind == .task) { return lhs.kind != .task }
+            if lhs.createdAt != rhs.createdAt { return (lhs.createdAt ?? .distantPast) > (rhs.createdAt ?? .distantPast) }
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.url.path < rhs.url.path : order == .orderedAscending
+        }
 
         let manifest = current.appendingPathComponent("manifest.json")
         var task: BrowserTask?
