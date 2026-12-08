@@ -96,7 +96,7 @@ struct SnapshotBrowser: View {
                 .padding(.horizontal, 10)
 
             if let problem {
-                Text(problem).foregroundStyle(.orange).padding(.horizontal, 10)
+                Text(problem).foregroundStyle(PourColor.orange.color).padding(.horizontal, 10)
             }
             if loading {
                 ProgressView("Читаю имена с сервера…").controlSize(.mini)
@@ -104,7 +104,7 @@ struct SnapshotBrowser: View {
             } else if let serverProblem {
                 Button("Повторить загрузку имён") { retry += 1 }
                     .help(serverProblem).padding(.horizontal, 7)
-                Text(serverProblem).foregroundStyle(.orange).lineLimit(2)
+                Text(serverProblem).foregroundStyle(PourColor.orange.color).lineLimit(2)
                     .help(serverProblem).padding(.horizontal, 10)
             }
             ScrollView {

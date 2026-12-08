@@ -6,7 +6,7 @@ final class MergeWindow: NSObject, NSWindowDelegate {
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     private let editor = MergeTextView(usingTextLayoutManager: false)
     private let instructions = NSTextField(wrappingLabelWithString:
-        "Оставь итоговый текст и убери метки конфликта. Зелёный — твоя правка, оранжевый — исходник, синий — файл на сервере.")
+        "Оставь итоговый текст и убери метки конфликта. Зелёный — твоя правка, оранжевый — исходник, голубой — файл на сервере.")
     private var pending: CheckedContinuation<String, Error>?
 
     init(path: String, content: String) {

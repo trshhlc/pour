@@ -24,6 +24,7 @@ nonisolated enum ManualEdit {
         }
         let excluded = task.unchanged
         task.files.removeAll { excluded.contains($0.path) }
+        task.manualChangesOnly = !task.files.isEmpty && task.files.allSatisfy { $0.operation == "modify" && paths.contains($0.path) }
     }
 
     static func prepare(path: String, project: URL, task: URL, downloadedRoot: URL? = nil) throws -> URL {
@@ -72,9 +73,8 @@ nonisolated enum ManualEdit {
         return output
     }
 
-    static func markReady(in task: URL, testing: String) throws {
+    static func saveTesting(in task: URL, testing: String) throws {
         try updateManifest(in: task) { manifest in
-            manifest["status"] = "ready"
             manifest["testing"] = testing.components(separatedBy: .newlines).map {
                 $0.trimmingCharacters(in: .whitespaces)
             }.filter { !$0.isEmpty }

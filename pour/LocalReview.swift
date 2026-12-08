@@ -272,27 +272,27 @@ final class ReviewWindow: NSObject, NSToolbarDelegate {
             var stripe: NSColor?
             if line.hasPrefix("diff ") || line.hasPrefix("Index: ") {
                 inHunk = false
-                foreground = .systemTeal
+                foreground = PourColor.cyan.nsColor
             } else if line.hasPrefix("@@") {
                 inHunk = true
-                foreground = .systemCyan
-                stripe = .systemCyan
+                foreground = PourColor.cyan.nsColor
+                stripe = PourColor.cyan.nsColor
             } else if !inHunk && (line.hasPrefix("--- ") || line.hasPrefix("+++ ")) {
-                foreground = .systemTeal
-                stripe = .systemTeal
+                foreground = PourColor.cyan.nsColor
+                stripe = PourColor.cyan.nsColor
             } else if line.hasPrefix("+") {
-                stripe = .systemGreen
-                foreground = .systemGreen
+                stripe = PourColor.green.nsColor
+                foreground = PourColor.green.nsColor
             } else if line.hasPrefix("-") {
-                stripe = .systemRed
-                foreground = .systemRed
+                stripe = PourColor.red.nsColor
+                foreground = PourColor.red.nsColor
             } else if line.hasPrefix("\\") {
                 foreground = .secondaryLabelColor
             }
 
             if let foreground { result.addAttribute(.foregroundColor, value: foreground, range: range) }
             if let stripe { result.addAttribute(.reviewStripe, value: stripe, range: range) }
-            if foreground == .systemTeal || line.hasPrefix("@@") {
+            if foreground == PourColor.cyan.nsColor {
                 result.addAttribute(.font, value: bold, range: range)
             }
             offset = NSMaxRange(range)

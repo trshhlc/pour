@@ -34,6 +34,8 @@ nonisolated struct BrowserTask: Sendable {
     let testing: [String]
     var issues: [String]
     let legacy: Bool
+    var manualChangesOnly = false
+    var readyForDeployment: Bool { legacy || status == "ready" || (status == "draft" && manualChangesOnly) }
     var unchanged = Set<String>()
     let readme: String?
 }
@@ -51,7 +53,7 @@ nonisolated enum ProjectBrowser {
         let summary: String
         let status: String
         let files: [BrowserTask.FileEntry]
-        let testing: [String]
+        let testing: [String]?
     }
     private struct Problem: LocalizedError {
         let detail: String
@@ -105,6 +107,7 @@ nonisolated enum ProjectBrowser {
             let created = kind == .task ? (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) : nil
             return BrowserFolder(url: url, kind: kind, createdAt: created)
         }.sorted { lhs, rhs in
+            if (lhs.kind == .project) != (rhs.kind == .project) { return lhs.kind == .project }
             if (lhs.kind == .task) != (rhs.kind == .task) { return lhs.kind != .task }
             if lhs.createdAt != rhs.createdAt { return (lhs.createdAt ?? .distantPast) > (rhs.createdAt ?? .distantPast) }
             let order = lhs.name.localizedStandardCompare(rhs.name)
@@ -149,7 +152,6 @@ nonisolated enum ProjectBrowser {
             if doc.status == "ready" {
                 if nonempty(doc.summary) == nil { issues.append("Добавьте описание правки.") }
                 if doc.files.isEmpty { issues.append("В комплекте нет файлов.") }
-                if doc.testing.compactMap(nonempty).isEmpty { issues.append("Добавьте шаги ручной проверки.") }
             }
 
             var files: [BrowserTask.FileEntry] = []
@@ -178,7 +180,7 @@ nonisolated enum ProjectBrowser {
                 }
             }
             return BrowserTask(summary: nonempty(doc.summary) ?? directory.lastPathComponent,
-                               status: doc.status, files: files, testing: doc.testing.compactMap(nonempty),
+                               status: doc.status, files: files, testing: (doc.testing ?? []).compactMap(nonempty),
                                issues: issues, legacy: false, readme: nil)
         } catch {
             return BrowserTask(summary: directory.lastPathComponent, status: "invalid", files: [], testing: [],

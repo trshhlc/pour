@@ -33,7 +33,7 @@ private struct DeploymentHistoryView: View {
                 if workspace.isLoadingHistory {
                     ProgressView().controlSize(.small)
                 } else if let error = workspace.historyError {
-                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(PourColor.orange.color)
                 } else if let history = workspace.deploymentHistory {
                     HStack(spacing: 20) {
                         Label("Копий: \(history.backupCount)", systemImage: "archivebox")
@@ -41,48 +41,25 @@ private struct DeploymentHistoryView: View {
                     }
                     if !history.usedBackupIDs.isEmpty {
                         Button("Очистить использованные копии…") { workspace.removeUsedBackups() }
-                            .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
+                            .buttonStyle(PourButtonStyle(.plain))
                             .disabled(workspace.isBusy || workspace.isLoading)
                     }
-                    Text("Копии создаются перед каждым деплоем. Можно отменить один деплой, несколько последних или все установки задачи.")
-                        .foregroundStyle(PourStyle.secondary)
                     if !history.activeIDs.isEmpty {
                         Button("Откатить задачу целиком…") { workspace.restore(.original) }
-                            .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
+                            .buttonStyle(PourButtonStyle(.plain))
                             .disabled(workspace.isBusy || workspace.isLoading)
-                    }
-                    if let next = history.nextRestore {
-                        VStack(alignment: .leading, spacing: 9) {
-                            Label("Следующий откат", systemImage: "arrow.uturn.backward")
-                                .foregroundStyle(PourStyle.task).fontWeight(.semibold)
-                            Text("Отмена деплоя от " + PourDate.full(next.createdAt))
-                            Text(next.summary).foregroundStyle(PourStyle.secondary)
-                            if let previous = next.previousDeployment {
-                                Text("Вернёт эти файлы к состоянию после деплоя «" + previous.summary + "» от " + PourDate.full(previous.createdAt) + ".")
-                            } else {
-                                Text(next.beforeDescription)
-                            }
-                            Text("Файлов: \(next.fileCount) · Один шаг назад")
-                                .foregroundStyle(PourStyle.secondary)
-                            Button("Восстановить этот шаг") { workspace.restore() }
-                                .buttonStyle(PourButtonStyle(.outlined(PourStyle.task)))
-                                .disabled(!workspace.canRestore)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(PourStyle.task.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
                     }
                     if history.nextRestore == nil && workspace.canRestore {
                         Text("Найдены копии из прежнего расположения проекта. Свяжи их, чтобы увидеть точный шаг восстановления.")
                             .foregroundStyle(PourStyle.secondary)
                         Button("Связать прежние копии") { workspace.linkLegacyHistory() }
-                            .buttonStyle(PourButtonStyle(.outlined(PourStyle.secondary)))
+                            .buttonStyle(PourButtonStyle(.plain))
                     } else if history.entries.isEmpty {
-                        Text("Деплоев пока нет. Первая копия появится перед установкой готовой задачи.")
+                        Text("Деплоев пока нет.")
                             .foregroundStyle(PourStyle.secondary)
                     }
                     if !history.entries.isEmpty {
-                        Text("Деплои · сначала новые").fontWeight(.semibold)
+                        Divider()
                         ForEach(history.entries) { entry in
                             historyRow(entry)
                         }
@@ -100,31 +77,32 @@ private struct DeploymentHistoryView: View {
     private func historyRow(_ entry: DeploymentHistoryEntry) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .top) {
-                Text(PourDate.full(entry.createdAt)).fontWeight(.medium)
+                Text(PourDate.full(entry.createdAt)).fontWeight(.regular)
                 Spacer()
                 Text(stateTitle(entry.state))
-                    .foregroundStyle(entry.isNextRestore ? PourStyle.task : PourStyle.secondary)
+                    .foregroundStyle(PourStyle.secondary)
             }
-            Text(entry.summary)
+            if entry.summary != workspace.page?.task?.summary { Text(entry.summary) }
             HStack(spacing: 12) {
                 Text("Файлов: \(entry.fileCount)")
                 if entry.backupRemovedAt != nil {
                     Text("Копия очищена")
-                } else {
-                    Text(entry.hasBackup ? "Копия сохранена" : "Установка не началась")
+                } else if !entry.hasBackup {
+                    Text("Установка не началась")
                 }
-            }.foregroundStyle(PourStyle.secondary)
+            }.font(PourStyle.detail).foregroundStyle(PourStyle.secondary)
             if entry.state == "deployed", let ids = workspace.deploymentHistory?.activeIDs,
                ids.first != entry.id, ids.contains(entry.id) {
                 Button("Вернуться к этому шагу…") { workspace.restore(.after(entry.id)) }
-                    .buttonStyle(PourButtonStyle(.outlined(PourStyle.task)))
+                    .buttonStyle(PourButtonStyle(.plain))
                     .disabled(workspace.isBusy || workspace.isLoading)
             }
             if entry.isNextRestore {
-                Text("Этот деплой отменит ближайшее восстановление.").foregroundStyle(PourStyle.task)
+                Button("Откатить этот деплой…") { workspace.restore() }
+                    .disabled(!workspace.canRestore)
             }
             if let error = entry.error {
-                Text(error).foregroundStyle(.orange).textSelection(.enabled)
+                Text(error).foregroundStyle(PourColor.orange.color).textSelection(.enabled)
             }
             Divider().padding(.top, 5)
         }

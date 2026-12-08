@@ -5,8 +5,7 @@ struct PourButtonStyle: ButtonStyle {
         case plain
         case icon
         case row
-        case filled(Color)
-        case outlined(Color)
+        case filled
     }
 
     let kind: Kind
@@ -53,10 +52,8 @@ private struct PourButtonBody: View {
 
     private var background: Color {
         switch kind {
-        case .filled(let color):
-            return color.opacity(pressed ? 0.76 : hovered ? 0.9 : 1)
-        case .outlined(let color):
-            return color.opacity(pressed ? 0.18 : hovered ? 0.11 : 0.045)
+        case .filled:
+            return PourStyle.primary.opacity(pressed ? 0.76 : hovered ? 0.9 : 1)
         case .plain, .icon, .row:
             return .white.opacity(pressed ? 0.12 : hovered ? 0.065 : 0)
         }
@@ -64,9 +61,6 @@ private struct PourButtonBody: View {
 
     private var border: Color {
         if isFocused && isEnabled { return .white.opacity(0.45) }
-        if case .outlined(let color) = kind {
-            return color.opacity(hovered ? 0.55 : 0.28)
-        }
         return .clear
     }
 
@@ -81,7 +75,7 @@ private struct PourButtonBody: View {
             return EdgeInsets()
         case .row:
             return EdgeInsets(top: 7, leading: 7, bottom: 7, trailing: 7)
-        case .filled, .outlined:
+        case .filled:
             return EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
         case .plain:
             return EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4)
@@ -104,7 +98,7 @@ struct PourFieldStyle: ViewModifier {
             .overlay {
                 RoundedRectangle(cornerRadius: 7)
                     .strokeBorder(
-                        isFocused ? PourStyle.accent.opacity(0.65) : .white.opacity(isHovered ? 0.24 : 0.12),
+                        isFocused ? PourStyle.primary.opacity(0.65) : .white.opacity(isHovered ? 0.24 : 0.12),
                         lineWidth: 1
                     )
             }

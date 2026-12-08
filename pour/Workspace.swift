@@ -370,7 +370,7 @@ final class Workspace {
         guard !isBusy, !isLoading, let task = page?.task, page?.project != nil else { return false }
         guard !isLoadingHistory, let taskStatus, taskStatus.issues.isEmpty,
               taskStatus.state == .ready || taskStatus.state == .changed else { return false }
-        return task.issues.isEmpty && !task.files.isEmpty && (task.legacy || task.status == "ready")
+        return task.issues.isEmpty && !task.files.isEmpty && (task.readyForDeployment)
     }
 
     var canRestore: Bool {
@@ -391,7 +391,7 @@ final class Workspace {
             try await RemoteTransport.withSharedConnection(connection, log: log) {
                 _ = try await DeploymentService.deploy(taskURL: directory, projectURL: project.url, connection: connection, confirmedFiles: task.files, log: log)
             }
-            log("Деплой завершён. Проверь работу изменённой функции на сайте.")
+            log("Деплой завершён.")
         }
     }
 
@@ -686,10 +686,10 @@ final class Workspace {
         }
     }
 
-    func markReady(testing: String) {
-        guard let directory, !isBusy else { return }
-        do { try ManualEdit.markReady(in: directory, testing: testing); refresh() }
-        catch { self.error = error.localizedDescription }
+    func saveTesting(_ testing: String) -> Bool {
+        guard let directory, !isBusy else { return false }
+        do { try ManualEdit.saveTesting(in: directory, testing: testing); refresh(); return true }
+        catch { self.error = error.localizedDescription; return false }
     }
 
     func showDifference(_ path: String, operation: String) {

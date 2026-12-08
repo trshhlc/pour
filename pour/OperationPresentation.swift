@@ -24,8 +24,8 @@ enum OperationState {
 
     var color: Color {
         switch self {
-        case .succeeded: return PourStyle.deploy
-        case .failed: return .orange
+        case .succeeded: return PourColor.green.color
+        case .failed: return PourColor.orange.color
         case .idle, .running, .cancelled: return PourStyle.secondary
         }
     }

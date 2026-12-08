@@ -37,15 +37,15 @@ final class MergeTextView: NSTextView {
                 case "<<<<<<< POUR_TASK":
                     paint(until: cursor)
                     start = cursor
-                    tint = .systemGreen
+                    tint = PourColor.green.nsColor
                 case "||||||| POUR_BASE" where tint != nil:
                     paint(until: cursor)
                     start = cursor
-                    tint = .systemOrange
+                    tint = PourColor.orange.nsColor
                 case "=======" where tint != nil:
                     paint(until: cursor)
                     start = cursor
-                    tint = .systemBlue
+                    tint = PourColor.cyan.nsColor
                 case ">>>>>>> POUR_SERVER" where tint != nil:
                     paint(until: next)
                     tint = nil

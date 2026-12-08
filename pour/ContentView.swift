@@ -11,13 +11,13 @@ struct ContentView: View {
             Divider()
             if let error = workspace.error {
                 HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(PourColor.orange.color)
                     Text(error).frame(maxWidth: .infinity, alignment: .leading)
                     Button { workspace.error = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(PourButtonStyle(.icon))
                         .accessibilityLabel("Закрыть сообщение")
                 }
-                .padding(10).background(Color.orange.opacity(0.08))
+                .padding(10).background(PourColor.orange.color.opacity(0.08))
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
             if workspace.root == nil {
@@ -41,7 +41,7 @@ struct ContentView: View {
                 }
                 if let project = workspace.page?.project {
                     Text(project.name)
-                        .fontWeight(.medium)
+                        .fontWeight(.regular)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
@@ -75,7 +75,7 @@ struct ContentView: View {
         .animation(reduceMotion ? nil : PourStyle.contentAnimation, value: workspace.isBusy || !workspace.operationLog.isEmpty)
         .font(PourStyle.font)
         .foregroundStyle(PourStyle.primary)
-        .tint(PourStyle.accent)
+        .tint(PourStyle.primary)
         .preferredColorScheme(.dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -153,7 +153,7 @@ struct ContentView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(PourStyle.secondary)
             Button("Выбрать папку…") { workspace.chooseRoot() }
-                .buttonStyle(PourButtonStyle(.filled(PourStyle.accent))).foregroundStyle(.black)
+                .buttonStyle(PourButtonStyle(.filled)).foregroundStyle(.black)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 14)
@@ -164,7 +164,7 @@ struct ContentView: View {
             LazyVStack(alignment: .leading, spacing: 2) {
                 if !page.issues.isEmpty {
                     Text(page.issues.joined(separator: "\n"))
-                        .foregroundStyle(.orange).padding(7)
+                        .foregroundStyle(PourColor.orange.color).padding(7)
                 }
                 if page.folders.isEmpty {
                     Text("Здесь пока нет подпапок.")
@@ -196,11 +196,11 @@ struct ContentView: View {
         HStack(spacing: 2) {
             ZStack {
                 if state == .deployed || state == .changed {
-                    Image(systemName: "checkmark.circle").foregroundStyle(PourStyle.deploy)
+                    Image(systemName: "checkmark.circle").foregroundStyle(PourColor.green.color)
                         .transition(.opacity)
                 } else {
                     Image(systemName: kind == .task ? "shippingbox" : kind == .project ? "square.stack.3d.up" : "folder")
-                        .foregroundStyle(kind == .task ? PourStyle.task : PourStyle.secondary)
+                        .foregroundStyle(kind == .project ? PourColor.cyan.color : PourStyle.secondary)
                         .transition(.opacity)
                 }
             }
@@ -209,8 +209,8 @@ struct ContentView: View {
                 Color.clear
                 if state == .changed {
                     Image(systemName: "exclamationmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(PourStyle.pending)
+                        .font(PourStyle.detail)
+                        .foregroundStyle(PourColor.yellow.color)
                         .transition(.opacity)
                 }
             }
@@ -343,7 +343,7 @@ private struct FolderFormView: View {
                     if workspace.editingProject == nil { workspace.create(form) }
                     else { workspace.saveProject(form) }
                 }
-                .buttonStyle(PourButtonStyle(.filled(PourStyle.accent))).foregroundStyle(.black)
+                .buttonStyle(PourButtonStyle(.filled)).foregroundStyle(.black)
                 .disabled(workspace.isBusy || form.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 4)

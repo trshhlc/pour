@@ -105,7 +105,7 @@ nonisolated enum DeploymentService {
         defer { releaseLock(lock) }
         let page = try ProjectBrowser.load(root: projectURL, directory: taskURL)
         guard let task = page.task, task.issues.isEmpty,
-              task.legacy || task.status == "ready", !task.files.isEmpty else {
+              task.readyForDeployment, !task.files.isEmpty else {
             throw Failure("Комплект ещё не готов к установке. Проверь описание и файлы.")
         }
         guard task.files.sorted(by: { $0.path < $1.path }) == confirmedFiles.sorted(by: { $0.path < $1.path }) else {
@@ -425,7 +425,7 @@ nonisolated enum DeploymentService {
             return payloadProblem([error.localizedDescription], active: active)
         }
         guard let active else {
-            return TaskDeploymentStatus(state: task.legacy || task.status == "ready" ? .ready : .draft,
+            return TaskDeploymentStatus(state: task.readyForDeployment ? .ready : .draft,
                                         issues: [], deploymentID: nil)
         }
         var deployedPayload: [String: PayloadFile] = [:]
