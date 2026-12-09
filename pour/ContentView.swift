@@ -78,6 +78,7 @@ struct ContentView: View {
         .tint(PourStyle.primary)
         .preferredColorScheme(.dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(workspace.preferences.panelBackground == .black ? Color.black : Color.clear)
     }
 
     private var showsBack: Bool {

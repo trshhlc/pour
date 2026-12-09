@@ -10,11 +10,11 @@ enum PourStyle {
 }
 
 enum PourColor: UInt32 {
-    case green = 0x30D158
-    case red = 0xFF4245
-    case yellow = 0xFFCC52
-    case orange = 0xFF9230
-    case cyan = 0x00D2E0
+    case green = 0x31DF73
+    case red = 0xFF555F
+    case yellow = 0xFFD044
+    case orange = 0xFF9238
+    case cyan = 0x36CDFB
 
     var nsColor: NSColor {
         NSColor(srgbRed: CGFloat(rawValue >> 16) / 255,

@@ -29,7 +29,7 @@ final class MergeWindow: NSObject, NSWindowDelegate {
         editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
-        editor.string = content
+        editor.string = MergeTextView.separateConflictMarkers(in: content)
         editor.highlightConflicts()
 
         let scroll = MergeScrollView()

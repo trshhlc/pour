@@ -270,16 +270,20 @@ final class ReviewWindow: NSObject, NSToolbarDelegate {
             let line = text.substring(with: range)
             var foreground: NSColor?
             var stripe: NSColor?
+            var isHeader = false
             if line.hasPrefix("diff ") || line.hasPrefix("Index: ") {
                 inHunk = false
                 foreground = PourColor.cyan.nsColor
+                isHeader = true
             } else if line.hasPrefix("@@") {
                 inHunk = true
-                foreground = PourColor.cyan.nsColor
-                stripe = PourColor.cyan.nsColor
+                foreground = .lightGray
+                stripe = .lightGray
+                isHeader = true
             } else if !inHunk && (line.hasPrefix("--- ") || line.hasPrefix("+++ ")) {
                 foreground = PourColor.cyan.nsColor
                 stripe = PourColor.cyan.nsColor
+                isHeader = true
             } else if line.hasPrefix("+") {
                 stripe = PourColor.green.nsColor
                 foreground = PourColor.green.nsColor
@@ -292,7 +296,7 @@ final class ReviewWindow: NSObject, NSToolbarDelegate {
 
             if let foreground { result.addAttribute(.foregroundColor, value: foreground, range: range) }
             if let stripe { result.addAttribute(.reviewStripe, value: stripe, range: range) }
-            if foreground == PourColor.cyan.nsColor {
+            if isHeader {
                 result.addAttribute(.font, value: bold, range: range)
             }
             offset = NSMaxRange(range)

@@ -1,6 +1,45 @@
 import AppKit
 
 final class MergeTextView: NSTextView {
+    // diff3 can append a marker directly to an unterminated line.
+    static func separateConflictMarkers(in text: String) -> String {
+        let content = text as NSString
+        let markers = ["<<<<<<< POUR_TASK", "||||||| POUR_BASE", ">>>>>>> POUR_SERVER"]
+        var insertions: [Int] = []
+        var cursor = 0
+        var inBase = false
+        var joinedSeparator: Int?
+
+        while cursor < content.length {
+            var next = 0
+            var end = 0
+            content.getLineStart(nil, end: &next, contentsEnd: &end,
+                                 for: NSRange(location: cursor, length: 0))
+            let line = content.substring(with: NSRange(location: cursor, length: end - cursor))
+            if let marker = markers.first(where: line.hasSuffix) {
+                if marker == ">>>>>>> POUR_SERVER", let joinedSeparator {
+                    insertions.append(joinedSeparator)
+                }
+                joinedSeparator = nil
+                inBase = marker == "||||||| POUR_BASE"
+                if line != marker { insertions.append(end - marker.utf16.count) }
+            } else if inBase && line == "=======" {
+                inBase = false
+                joinedSeparator = nil
+            } else if inBase && joinedSeparator == nil && line.hasSuffix("=======") {
+                joinedSeparator = end - 7
+            }
+            cursor = next
+        }
+
+        guard !insertions.isEmpty else { return text }
+        let result = NSMutableString(string: text)
+        for position in insertions.reversed() {
+            result.insert("\n", at: position)
+        }
+        return result as String
+    }
+
     override func didChangeText() {
         super.didChangeText()
         highlightConflicts()

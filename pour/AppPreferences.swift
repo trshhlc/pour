@@ -58,11 +58,25 @@ nonisolated enum FileManagerApplication: String, CaseIterable, Identifiable, Sen
     }
 }
 
+enum PanelBackground: String, CaseIterable, Identifiable {
+    case translucent
+    case black
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .translucent: "Полупрозрачный"
+        case .black: "Чёрный"
+        }
+    }
+}
+
 @MainActor @Observable
 final class AppPreferences {
     static let shared = AppPreferences()
     private static let terminalKey = "Pour.Preferences.Terminal"
     private static let fileManagerKey = "Pour.Preferences.FileManager"
+    private static let panelBackgroundKey = "Pour.Preferences.PanelBackground"
     @ObservationIgnored private let defaults: UserDefaults
 
     var terminal: TerminalApplication {
@@ -70,6 +84,9 @@ final class AppPreferences {
     }
     var fileManager: FileManagerApplication {
         didSet { defaults.set(fileManager.rawValue, forKey: Self.fileManagerKey) }
+    }
+    var panelBackground: PanelBackground {
+        didSet { defaults.set(panelBackground.rawValue, forKey: Self.panelBackgroundKey) }
     }
 
     var editorID: String {
@@ -96,6 +113,7 @@ final class AppPreferences {
         editorID = defaults.string(forKey: "Pour.Preferences.Editor") ?? "com.microsoft.VSCode"
         terminal = TerminalApplication(rawValue: defaults.string(forKey: Self.terminalKey) ?? "") ?? .automatic
         fileManager = FileManagerApplication(rawValue: defaults.string(forKey: Self.fileManagerKey) ?? "") ?? .automatic
+        panelBackground = PanelBackground(rawValue: defaults.string(forKey: Self.panelBackgroundKey) ?? "") ?? .translucent
     }
 
     var effectiveTerminal: TerminalApplication {

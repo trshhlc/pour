@@ -6,7 +6,7 @@ final class AppSettingsWindow {
     private let window: NSWindow
 
     init(preferences: AppPreferences) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 415),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 475),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Настройки Pour"
         window.isReleasedWhenClosed = false
@@ -26,6 +26,13 @@ private struct AppSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("Фон панели", selection: $preferences.panelBackground) {
+                    ForEach(PanelBackground.allCases) { background in
+                        Text(background.title).tag(background)
+                    }
+                }
+            }
             Section {
                 Picker("Терминал", selection: $preferences.terminal) {
                     ForEach(TerminalApplication.allCases) { application in
@@ -60,6 +67,6 @@ private struct AppSettingsView: View {
         .font(PourStyle.font)
         .tint(PourStyle.secondary)
         .preferredColorScheme(.dark)
-        .frame(width: 440, height: 415)
+        .frame(width: 440, height: 475)
     }
 }
